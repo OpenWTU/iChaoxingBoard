@@ -544,6 +544,8 @@ function normalizeReviewAnswer(answer: string | undefined, question: ParsedQuest
  * 1. 图片题先用 flash 读图转录为 LaTeX 文本，并按 task/question/图片指纹缓存，后续复用；
  * 2. Pro 先盲答（不传草稿答案），程序比较 Pro 独立结果与草稿；
  * 3. 只有不一致的题才第二次调用 Pro 进行裁决修改。
+ * 注意：ai_transcriptions 只缓存“图片转题目文字”，不缓存答案；每次检查都会重新调用 Pro，
+ * 不会从 ai_traces 或历史检查结果里取答案复用。
  */
 export async function reviewDraftWithPro(questions: ParsedQuestion[], client: ChaoxingClient | undefined, traceCtx?: AiTraceContext): Promise<Record<string, string>> {
   const cfg = vault.get<AiConfig>('ai', {});
@@ -936,6 +938,7 @@ async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: Au
     }
   }
   appendLog(job.id, `已读取 ${questions.length} 题草稿，正在逐题复查`);
+  appendLog(job.id, '检查将重新调用 Pro 独立作答（不复用历史答案），仅允许复用图片转写缓存');
   jobProgress(job.id, 40);
   const reviewed = await reviewDraftWithPro(questions.map((item) => ({
     id: item.qid, traceId: item.qid, index: item.index + 1, type: item.qtype, title: item.title,
