@@ -607,25 +607,40 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
   jobProgress(job.id, 10);
   const { jobs, defaults, notOpen, emptyPage } = await client.fetchChapterJobs(parsedCourse, pointId);
   if (notOpen) throw new ManualRequired('章节尚未开放');
-  if (emptyPage) {
-    await client.request('https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudyAjax?' + new URLSearchParams({
+  // 学习通有些任务点没有附件（教师端空页面/仅挂任务点），需要调用 studentstudyAjax 才能把章节标记完成。
+  const completeEmptyChapter = async (): Promise<boolean> => {
+    const ajaxUrl = 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudyAjax?' + new URLSearchParams({
       courseId: course.source_id, clazzid: course.class_id, chapterId: pointId, cpi: course.cpi || '',
       verificationcode: '', mooc2: '1', microTopicId: '0', editorPreview: '0',
-    }).toString());
-    const check = await client.fetchCoursePoints(parsedCourse);
-    if (check.find((p) => p.id === pointId)?.completed) {
+    }).toString();
+    const referer = 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy?' + new URLSearchParams({
+      chapterId: pointId, courseId: course.source_id, clazzid: course.class_id, cpi: course.cpi || '', mooc2: '1',
+    }).toString();
+    // 学习通有时第一次请求只返回“还有任务点未完成”，需要重试才会落库完成状态。
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await client.request(ajaxUrl, { headers: { Referer: referer } });
+      for (const wait of [500, 1000]) {
+        await sleep(wait);
+        const check = await client.fetchCoursePoints(parsedCourse);
+        if (check.find((p) => p.id === pointId)?.completed) return true;
+      }
+      await sleep(600);
+    }
+    return false;
+  };
+  if (emptyPage) {
+    if (await completeEmptyChapter()) {
       appendLog(job.id, '空页面章节已确认完成');
       return;
     }
     throw new ManualRequired('空页面章节提交后学习通仍未标记完成，需人工检查');
   }
   if (jobs.length === 0) {
-    const check = await client.fetchCoursePoints(parsedCourse);
-    if (check.find((p) => p.id === pointId)?.completed) {
-      appendLog(job.id, '学习通确认章节已完成');
+    if (await completeEmptyChapter()) {
+      appendLog(job.id, '无附件章节已通过 studentstudyAjax 自动完成');
       return;
     }
-    throw new ManualRequired('学习通没有返回可处理任务点（章节页面暂无附件），但课程进度仍显示未完成；已转人工，不会假标记完成');
+    throw new ManualRequired('无附件章节调用 studentstudyAjax 后学习通仍未标记完成，请稍后重试');
   }
   appendLog(job.id, `发现 ${jobs.length} 个待处理任务点`);
   let processed = 0;
