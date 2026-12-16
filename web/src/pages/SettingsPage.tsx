@@ -205,9 +205,9 @@ export default function SettingsPage() {
           {tab === 'planner' && (
             <div className="settings-panel">
               <h2>自动排程</h2>
-              <p>排程器先把作业与考试排进离截止最近的时间，再安排章节任务点；会避开课表、已锁定时间与已完成任务。</p>
+              <p>排程器只处理在“课程”页手动打开了自动排程开关的课程：先把作业与考试排进离截止最近的时间，再安排章节任务点，并避开课表、已锁定时间与已完成任务。所有课程默认关闭。</p>
               <div className="settings-section">
-                <label className="check-line"><input type="checkbox" checked={planner.autoPlanEnabled} onChange={(e) => setPlanner({ ...planner, autoPlanEnabled: e.target.checked })} /> 任务变更时自动重排未开始的学习时段</label>
+                <label className="check-line"><input type="checkbox" checked={planner.autoPlanEnabled} onChange={(e) => setPlanner({ ...planner, autoPlanEnabled: e.target.checked })} /> 允许自动排程，并在任务变更时重排已开启课程的学习时段</label>
                 <div className="field-row">
                   <div className="field"><label htmlFor="planner-daily">每天最多学习</label><select id="planner-daily" className="select" value={planner.maxDailyStudyMinutes} onChange={(e) => setPlanner({ ...planner, maxDailyStudyMinutes: Number(e.target.value) })}><option value={60}>60 分钟</option><option value={120}>2 小时</option><option value={180}>3 小时</option><option value={240}>4 小时</option><option value={300}>5 小时</option></select></div>
                   <div className="field"><label htmlFor="planner-block">每个学习块</label><select id="planner-block" className="select" value={planner.blockMinutes} onChange={(e) => setPlanner({ ...planner, blockMinutes: Number(e.target.value) })}><option value={30}>30 分钟</option><option value={45}>45 分钟</option><option value={60}>60 分钟</option><option value={90}>90 分钟</option></select></div>
@@ -320,4 +320,3 @@ export default function SettingsPage() {
     </div>
   );
 }
-

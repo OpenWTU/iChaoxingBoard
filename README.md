@@ -140,6 +140,12 @@ web/
 
 技术栈：Node.js 26 + TypeScript + Express + `node:sqlite`；React 19 + Vite 7 + Day.js + Lucide Icons；无 ORM、无额外运行时服务。
 
+### 自动排程的课程开关
+
+- 每门课程都有独立的“自动排程”开关，**默认全部关闭**；只有你在“课程”页打开开关的课程，任务才会进入自动学习时段。关闭课程时，它的未来未锁定自动时段会立即移除。
+- 手动添加的时间块、已完成/已锁定的块不受课程开关影响。
+- 全局设置只控制“允许自动排程/每天可用时间”；具体哪门课参与，以课程页逐个打开的开关为准。
+
 ## API 速查
 
 ```
@@ -156,6 +162,7 @@ POST   /api/tasks                   手动待办
 PATCH  /api/tasks/:id               { completed, ignored, pinned, priority, estimated_minutes, deadline }
 GET    /api/tasks/:id
 GET    /api/courses                 /api/courses/:id
+PATCH  /api/courses/:id             { autoPlanEnabled }  课程级自动排程开关（默认关闭）
 GET    /api/timetable
 GET    /api/calendar?month=YYYY-MM
 GET    /api/blocks?from=&to=
@@ -198,4 +205,3 @@ npm run build
 ## 许可与致谢
 
 项目以 GPL-3.0 兼容方式发布，许可证见 [LICENSE](./LICENSE)。界面与工作台结构受到 ICPC Workbench 启发；学习通登录/章节/自动学习相关接口与字体映射表来自 chaoxing-fanya（GPL-3.0）及其上游项目；作业、考试、课表、通知、课堂活动接口实现参考了上面列出的开源项目。使用前请遵守所在学校与学习通平台的使用规则，账号凭据与风险由使用者自行保管。
-

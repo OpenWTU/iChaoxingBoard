@@ -204,9 +204,10 @@ export function buildAutoPlan(opts: { now?: Date; persist?: boolean; trigger?: s
   const freeSlots = buildFreeSlots(avail, now).map((s) => ({ ...s }));
   const freeMinutes = freeSlots.reduce((sum, s) => sum + (s.end - s.start), 0);
   const tasks = all<TaskRow>(`
-    SELECT * FROM tasks
-    WHERE active = 1 AND completed = 0 AND ignored = 0
-    ORDER BY CASE WHEN deadline IS NULL THEN 1 ELSE 0 END, deadline ASC, id ASC
+    SELECT t.* FROM tasks t
+    JOIN courses c ON c.id = t.course_id AND c.hidden = 0 AND c.auto_plan_enabled = 1
+    WHERE t.active = 1 AND t.completed = 0 AND t.ignored = 0
+    ORDER BY CASE WHEN t.deadline IS NULL THEN 1 ELSE 0 END, t.deadline ASC, t.id ASC
   `).sort((a, b) => taskScore(b, now.getTime()) - taskScore(a, now.getTime()));
 
   const planned: ScheduledPiece[] = [];
@@ -309,4 +310,3 @@ export function getPlannerSummary(): PlannerResult & { lastRunAt: string | null 
     lastRunAt: meta.lastRunAt || null,
   };
 }
-

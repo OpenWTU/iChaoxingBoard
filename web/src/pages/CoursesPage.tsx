@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, BookOpen, GraduationCap } from 'lucide-react';
-import { get } from '../api';
+import { get, patch } from '../api';
 import { useApp } from '../context';
 import type { Course } from '../types';
 import { formatDate, percent } from '../utils';
 
 export default function CoursesPage() {
-  const { refreshKey } = useApp();
+  const { refreshKey, bump, toast } = useApp();
   const [courses, setCourses] = useState<Course[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true); setError('');
@@ -20,12 +21,24 @@ export default function CoursesPage() {
 
   const totalPending = useMemo(() => courses.reduce((sum, c) => sum + (c.pending_count || 0), 0), [courses]);
 
+  const togglePlan = async (course: Course) => {
+    const next = !Boolean(course.auto_plan_enabled);
+    setBusyId(course.id);
+    try {
+      const res = await patch<any>(`/courses/${encodeURIComponent(course.id)}`, { autoPlanEnabled: next });
+      if (next) toast(`已开启《${course.name}》自动排程${res.result?.plannedBlocks ? `，新排入 ${res.result.plannedBlocks} 个学习时段` : ''}`, 'success');
+      else toast(`已关闭《${course.name}》自动排程，相关未开始时段已移除`, 'success');
+      bump();
+    } catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusyId(null); }
+  };
+
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1>课程</h1>
-          <p>每门课的完成进度、待办任务和下一场截止都放在这里。点开能看到章节任务与课程表。</p>
+          <p>每门课的完成进度、待办任务和下一场截止都放在这里。自动排程按课程单独开关，默认全部关闭，只有你打开的课程才会排入学习时段。</p>
         </div>
         <div className="page-head-actions">
           <span className="chip blue"><BookOpen size={13} /> {courses.length} 门课程</span>
@@ -42,25 +55,39 @@ export default function CoursesPage() {
           {courses.map((c) => {
             const pct = Math.round(Math.max(0, Math.min(1, c.progress)) * 100);
             return (
-              <Link key={c.id} to={`/courses/${encodeURIComponent(c.id)}`} className="course-card" style={{ '--course-color': c.color, '--pct': `${pct}%` } as React.CSSProperties}>
-                <div className="course-card-top">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="course-name">{c.name}</div>
-                    <div className="course-teacher">{c.teacher || '教师未标注'}</div>
+              <article key={c.id} className="course-card" style={{ '--course-color': c.color, '--pct': `${pct}%` } as React.CSSProperties}>
+                <Link to={`/courses/${encodeURIComponent(c.id)}`} className="course-card-main">
+                  <div className="course-card-top">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="course-name">{c.name}</div>
+                      <div className="course-teacher">{c.teacher || '教师未标注'}</div>
+                    </div>
+                    <div className="ring"><span>{pct}%</span></div>
                   </div>
-                  <div className="ring"><span>{pct}%</span></div>
+                  <div className="course-foot">
+                    <div className="course-counts">
+                      <div><b>{c.pending_count ?? 0}</b><span>待办</span></div>
+                      <div><b>{c.task_done}/{c.task_total}</b><span>章节完成</span></div>
+                    </div>
+                    <div className="course-next">
+                      {c.next_deadline ? `最近截止 ${formatDate(c.next_deadline, 'M月D日 HH:mm')}` : '暂无近期截止'}
+                      <ArrowUpRight size={13} style={{ display: 'block', marginLeft: 'auto', marginTop: 4 }} />
+                    </div>
+                  </div>
+                </Link>
+                <div className="course-plan-toggle">
+                  <label className="check-line">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(c.auto_plan_enabled)}
+                      disabled={busyId === c.id}
+                      onChange={() => void togglePlan(c)}
+                    />
+                    <span>自动排程</span>
+                  </label>
+                  <span className="toggle-hint">{busyId === c.id ? '保存中…' : c.auto_plan_enabled ? '已开启' : '默认关闭'}</span>
                 </div>
-                <div className="course-foot">
-                  <div className="course-counts">
-                    <div><b>{c.pending_count ?? 0}</b><span>待办</span></div>
-                    <div><b>{c.task_done}/{c.task_total}</b><span>章节完成</span></div>
-                  </div>
-                  <div className="course-next">
-                    {c.next_deadline ? `最近截止 ${formatDate(c.next_deadline, 'M月D日 HH:mm')}` : '暂无近期截止'}
-                    <ArrowUpRight size={13} style={{ display: 'block', marginLeft: 'auto', marginTop: 4 }} />
-                  </div>
-                </div>
-              </Link>
+              </article>
             );
           })}
         </div>
@@ -68,4 +95,3 @@ export default function CoursesPage() {
     </div>
   );
 }
-

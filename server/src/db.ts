@@ -31,6 +31,7 @@ export function initDb(): void {
       task_total INTEGER NOT NULL DEFAULT 0,
       task_done INTEGER NOT NULL DEFAULT 0,
       progress REAL NOT NULL DEFAULT 0,
+      auto_plan_enabled INTEGER NOT NULL DEFAULT 0,
       hidden INTEGER NOT NULL DEFAULT 0,
       synced_at TEXT,
       raw TEXT DEFAULT '',
@@ -162,6 +163,12 @@ export function initDb(): void {
       meta TEXT DEFAULT '{}'
     );
   `);
+
+  // 旧版本数据库升级：课程级自动排程开关，默认关闭
+  const courseColumns = db.prepare('PRAGMA table_info(courses)').all() as Array<{ name: string }>;
+  if (!courseColumns.some((column) => column.name === 'auto_plan_enabled')) {
+    db.exec('ALTER TABLE courses ADD COLUMN auto_plan_enabled INTEGER NOT NULL DEFAULT 0');
+  }
 }
 
 initDb();
@@ -207,4 +214,3 @@ export function logActivity(type: string, message: string, meta: unknown = {}): 
   run('INSERT INTO activity_log(type, message, created_at, meta) VALUES (?, ?, ?, ?)',
     type, message, new Date().toISOString(), JSON.stringify(meta));
 }
-

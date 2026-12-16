@@ -14,6 +14,7 @@ export interface CourseRow {
   task_total: number;
   task_done: number;
   progress: number;
+  auto_plan_enabled: number;
   hidden: number;
   synced_at: string | null;
   raw: string;

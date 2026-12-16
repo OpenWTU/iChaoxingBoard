@@ -44,6 +44,7 @@ export interface Course {
   task_total: number;
   task_done: number;
   progress: number;
+  auto_plan_enabled: number;
   pending_count?: number;
   completed_count?: number;
   next_deadline?: string | null;
@@ -154,4 +155,3 @@ export interface SettingsData {
   };
   account: { bound: boolean; username: string; cookieUpdatedAt: string | null; lastLoginAt: string | null };
 }
-

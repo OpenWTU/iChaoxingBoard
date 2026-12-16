@@ -13,6 +13,7 @@ import {
 import TaskRow from '../components/TaskRow';
 import TaskDrawer from '../components/TaskDrawer';
 import NewTaskModal from '../components/NewTaskModal';
+import { mergeAdjacentLessons, periodLabel } from '../lib/timetable';
 
 type TimelineEntry =
   | { type: 'block'; start: string; end: string; block: TimeBlock }
@@ -43,6 +44,7 @@ export default function TodayPage() {
   const weekday = date ? new Date(`${date}T12:00:00+08:00`).toLocaleDateString('zh-CN', { weekday: 'long' }) : '';
   const monthEN = date ? new Date(`${date}T12:00:00+08:00`).toLocaleDateString('en-US', { month: 'short' }).toUpperCase() : '';
   const focus = data?.focus?.[0] || null;
+  const mergedTodayClasses = useMemo(() => mergeAdjacentLessons(data?.todayClasses || []), [data]);
   const nextBlock = useMemo(() => {
     if (!data) return null;
     const now = Date.now();
@@ -55,11 +57,11 @@ export default function TodayPage() {
     for (const b of data.todayBlocks) {
       entries.push({ type: 'block', start: localTime(b.start_at), end: localTime(b.end_at), block: b });
     }
-    for (const l of data.todayClasses) {
+    for (const l of mergedTodayClasses) {
       entries.push({ type: 'class', start: l.start_time, end: l.end_time, lesson: l });
     }
     return entries.sort((a, b) => minutesOfTime(a.start) - minutesOfTime(b.start));
-  }, [data]);
+  }, [data, mergedTodayClasses]);
 
   const replan = async () => {
     setReplanning(true);
@@ -200,12 +202,12 @@ export default function TodayPage() {
                   {timeline.map((entry, i) => {
                     if (entry.type === 'class') {
                       return (
-                        <div className="timeline-item class" key={`class-${entry.lesson.id}-${i}`}>
+                        <div className="timeline-item class" key={`class-${entry.lesson.id}-${entry.lesson.start_period}-${i}`}>
                           <div className="timeline-time">{entry.start}<small>{entry.end}</small></div>
                           <div className="timeline-rail" />
                           <div className="timeline-card">
                             <div className="timeline-title"><span>{entry.lesson.course_name}</span><span className="chip violet">上课</span></div>
-                            <div className="timeline-note">{entry.lesson.room || '教室待定'}{entry.lesson.teacher ? ` · ${entry.lesson.teacher}` : ''} · 第 {entry.lesson.start_period}–{entry.lesson.end_period} 节</div>
+                            <div className="timeline-note">{entry.lesson.room || '教室待定'}{entry.lesson.teacher ? ` · ${entry.lesson.teacher}` : ''} · {periodLabel(entry.lesson.start_period, entry.lesson.end_period)}</div>
                           </div>
                         </div>
                       );
@@ -280,14 +282,14 @@ export default function TodayPage() {
           <section className="panel">
             <div className="panel-head"><h3 className="panel-title">今日课程</h3><Link className="btn btn-link btn-sm" to="/courses">课程页</Link></div>
             <div className="panel-body">
-              {data.todayClasses.length === 0 ? (
+              {mergedTodayClasses.length === 0 ? (
                 <div style={{ color: 'var(--muted)', fontSize: 12, padding: '4px 0 2px' }}>今天没有课，时间可以自由安排。</div>
-              ) : data.todayClasses.map((l, i) => (
+              ) : mergedTodayClasses.map((l, i) => (
                 <div className="agenda-item" key={`${l.id}-${i}`}>
                   <span className="agenda-time">{l.start_time}</span>
                   <div>
                     <div className="agenda-item-title">{l.course_name}</div>
-                    <div className="agenda-item-sub">{l.room || '教室待定'} · 第 {l.start_period}–{l.end_period} 节</div>
+                    <div className="agenda-item-sub">{l.room || '教室待定'} · {periodLabel(l.start_period, l.end_period)}</div>
                   </div>
                 </div>
               ))}
@@ -315,4 +317,3 @@ export default function TodayPage() {
     </div>
   );
 }
-

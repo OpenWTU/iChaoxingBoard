@@ -9,11 +9,13 @@ import { useApp } from '../context';
 import type { Task, TimeBlock, TimetableLesson } from '../types';
 import { cx, formatDate, formatDayLabel, kindLabel, localDateKey, localTime } from '../utils';
 import TaskDrawer from '../components/TaskDrawer';
+import { mergeAdjacentLessons, periodLabel } from '../lib/timetable';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
 interface PlannerData {
   settings: any; meta: any; blocks: any[]; unscheduled: Task[]; autoPlanEnabled: boolean;
+  enabledCourses: number; totalCourses: number;
 }
 
 function dateKey(d: dayjs.Dayjs): string { return d.format('YYYY-MM-DD'); }
@@ -88,6 +90,7 @@ export default function CalendarPage() {
   const selectedTasks = tasksOnDate(selected);
   const selectedBlocks = blocksOnDate(selected);
   const selectedLessons = lessonsForDate(selected);
+  const mergedSelectedLessons = mergeAdjacentLessons(selectedLessons);
 
   const selectDay = (key: string) => {
     setSelected(key);
@@ -107,7 +110,8 @@ export default function CalendarPage() {
     setReplanning(true);
     try {
       const res = await post<any>('/planner/run');
-      toast(`已重排 ${res.plannedBlocks} 个时段，覆盖 ${res.scheduledTasks} 项任务${res.unscheduledTasks ? `，${res.unscheduledTasks} 项仍需手动安排` : ''}`, 'success');
+      if ((planner?.enabledCourses || 0) === 0) toast('当前没有开启自动排程的课程。请到“课程”页逐门打开开关，再回来重排', 'info');
+      else toast(`已重排 ${res.plannedBlocks} 个时段，覆盖 ${res.scheduledTasks} 项任务${res.unscheduledTasks ? `，${res.unscheduledTasks} 项仍需手动安排` : ''}`, 'success');
       bump();
     } catch (e) { toast((e as Error).message, 'error'); }
     finally { setReplanning(false); }
@@ -197,7 +201,7 @@ export default function CalendarPage() {
             <div className="panel-head">
               <div>
                 <h3 className="panel-title">{formatDayLabel(selected)}</h3>
-                <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}>{selectedLessons.length} 节课 · {selectedTasks.length} 项任务 · {selectedBlocks.length} 个学习时段</div>
+                <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}>{selectedLessons.length} 小节 · {selectedTasks.length} 项任务 · {selectedBlocks.length} 个学习时段</div>
               </div>
               <button className="btn btn-sm" onClick={() => { setBlockStart(`${selected}T19:30`); setBlockEnd(`${selected}T20:15`); setBlockOpen(true); }}><Plus size={14} /> 添加时段</button>
             </div>
@@ -210,11 +214,11 @@ export default function CalendarPage() {
 
               {selectedLessons.length > 0 && (
                 <div className="agenda-section">
-                  <div className="agenda-section-label"><GraduationCap size={13} /><b>{selectedLessons.length}</b> 节课</div>
-                  {selectedLessons.sort((a, b) => a.start_time.localeCompare(b.start_time)).map((l, i) => (
+                  <div className="agenda-section-label"><GraduationCap size={13} /><b>{mergedSelectedLessons.length}</b> 段课程</div>
+                  {mergedSelectedLessons.map((l, i) => (
                     <div className="agenda-item" key={`${l.id}-${i}`}>
                       <span className="agenda-time">{l.start_time}</span>
-                      <div><div className="agenda-item-title">{l.course_name}</div><div className="agenda-item-sub">{l.room || '教室待定'} · {l.end_time} 下课</div></div>
+                      <div><div className="agenda-item-title">{l.course_name}</div><div className="agenda-item-sub">{l.room || '教室待定'} · {periodLabel(l.start_period, l.end_period)} · {l.end_time} 下课</div></div>
                     </div>
                   ))}
                 </div>
@@ -261,6 +265,11 @@ export default function CalendarPage() {
                 <div className="fact"><span>每天学习上限</span><b>{planner?.settings?.maxDailyStudyMinutes ?? '—'} 分钟</b></div>
                 <div className="fact"><span>排程视野</span><b>{planner?.settings?.horizonDays ?? '—'} 天</b></div>
               </div>
+              <div className="drawer-note" style={{ marginTop: 12 }}>
+                已开启 {planner?.enabledCourses ?? 0} / {planner?.totalCourses ?? 0} 门课程的自动排程。默认全部关闭，只有你在
+                <Link to="/courses" style={{ color: 'var(--blue-2)', fontWeight: 600 }}> 课程页 </Link>
+                手动打开开关的课程才会被排入。
+              </div>
               {planner?.unscheduled && planner.unscheduled.length > 0 && (
                 <div className="drawer-note" style={{ marginTop: 12 }}>
                   还有 {planner.unscheduled.length} 项没排进去，通常是截止更远、没有截止或当天容量已满。可在“可用时间”里增加空闲时段，或手动添加。
@@ -293,4 +302,3 @@ export default function CalendarPage() {
     </div>
   );
 }
-
