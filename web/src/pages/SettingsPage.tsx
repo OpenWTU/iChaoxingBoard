@@ -244,7 +244,7 @@ export default function SettingsPage() {
           {tab === 'ai' && (
             <div className="settings-panel">
               <h2>AI 答题</h2>
-              <p>章节测验和独立逐题作业会交给 OpenAI 兼容接口作答；题干或选项含图片时会自动下载并作为图片附件发送，因此需要模型支持视觉输入。默认只保存答案草稿，不替你正式提交。</p>
+              <p>章节测验和独立逐题作业正常作答使用当前模型（deepseek-flash，强制思考并记录 reasoning_content）；手动点击“检查答案”时，图片题先由 flash 转写为 LaTeX 文本并缓存，再由 deepseek-v4-pro 独立盲答，只有与草稿不一致的题才第二次交给 Pro 裁决。默认只保存答案草稿，不替你正式提交。</p>
               <div className="settings-section">
                 <label className="check-line"><input type="checkbox" checked={ai.enabled} onChange={(e) => setAi({ ...ai, enabled: e.target.checked })} /> 启用 AI 自动答题</label>
                 <label className="check-line"><input type="checkbox" checked={ai.autoSubmit} onChange={(e) => setAi({ ...ai, autoSubmit: e.target.checked })} /> 允许 AI 自动提交（默认关闭）</label>

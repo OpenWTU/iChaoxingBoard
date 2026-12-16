@@ -171,6 +171,46 @@ export function initDb(): void {
       created_at TEXT NOT NULL,
       meta TEXT DEFAULT '{}'
     );
+
+    CREATE TABLE IF NOT EXISTS ai_traces (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER,
+      task_id TEXT,
+      task_title TEXT,
+      mode TEXT NOT NULL DEFAULT 'answer',
+      question_index INTEGER,
+      question_id TEXT,
+      question_type TEXT,
+      question_title TEXT,
+      options_json TEXT DEFAULT '[]',
+      images_json TEXT DEFAULT '[]',
+      draft_answer TEXT,
+      answer TEXT,
+      raw_answer TEXT,
+      model TEXT,
+      reasoning TEXT DEFAULT '',
+      content TEXT DEFAULT '',
+      request_json TEXT DEFAULT '',
+      response_json TEXT DEFAULT '',
+      usage_json TEXT DEFAULT '{}',
+      finish_reason TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      duration_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_traces_task ON ai_traces(task_id, id);
+    CREATE INDEX IF NOT EXISTS idx_ai_traces_job ON ai_traces(job_id, id);
+
+    CREATE TABLE IF NOT EXISTS ai_transcriptions (
+      task_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      image_fingerprint TEXT NOT NULL,
+      transcription TEXT NOT NULL,
+      model TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (task_id, question_id, image_fingerprint)
+    );
   `);
 
   // 旧版本数据库升级

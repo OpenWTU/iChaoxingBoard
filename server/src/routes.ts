@@ -181,7 +181,17 @@ api.get('/tasks/:id', (req, res) => {
   if (!task) return res.status(404).json({ error: '任务不存在' });
   const blocks = all<any>('SELECT * FROM time_blocks WHERE task_id = ? ORDER BY start_at', task.id);
   const jobs = all<any>('SELECT * FROM automation_jobs WHERE task_id = ? ORDER BY id DESC LIMIT 6', task.id);
-  res.json({ task: decorateTask(task), blocks, jobs });
+  const aiTraces = all<any>(`SELECT id, job_id, mode, question_index, question_id, question_type,
+      substr(question_title, 1, 260) AS question_title, substr(draft_answer, 1, 120) AS draft_answer,
+      substr(answer, 1, 320) AS answer, model, error, created_at, duration_ms
+    FROM ai_traces WHERE task_id = ? ORDER BY id DESC LIMIT 200`, task.id);
+  res.json({ task: decorateTask(task), blocks, jobs, aiTraces });
+});
+
+api.get('/ai-traces/:id', (req, res) => {
+  const trace = get<any>('SELECT * FROM ai_traces WHERE id = ?', req.params.id);
+  if (!trace) return res.status(404).json({ error: 'AI 记录不存在' });
+  res.json(trace);
 });
 
 api.post('/tasks', (req, res) => {

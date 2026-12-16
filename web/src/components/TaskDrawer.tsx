@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CalendarClock, Check, ClipboardCheck, Cpu, ExternalLink, LoaderCircle, Pin, X, EyeOff,
+  CalendarClock, Check, ClipboardCheck, Cpu, ExternalLink, LoaderCircle, Pin, Sparkles, X, EyeOff,
 } from 'lucide-react';
 import type { AutomationJob, Task, TimeBlock } from '../types';
 import { get, patch, post } from '../api';
 import { useApp } from '../context';
 import { countdownLabel, cx, formatDate, formatFull, kindClass, kindLabel, localTime } from '../utils';
 
-interface DetailData { task: Task; blocks: TimeBlock[]; jobs: AutomationJob[]; }
+interface AiTraceSummary {
+  id: number; job_id: number | null; mode: string; question_index: number | null; question_id: string | null;
+  question_type: string | null; question_title: string | null; draft_answer: string | null; answer: string | null;
+  model: string | null; error: string | null; created_at: string; duration_ms: number | null;
+}
+interface DetailData { task: Task; blocks: TimeBlock[]; jobs: AutomationJob[]; aiTraces?: AiTraceSummary[]; }
 
 export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const { bump, toast } = useApp();
   const [data, setData] = useState<DetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
+  const [traceDetail, setTraceDetail] = useState<any | null>(null);
+  const [traceLoading, setTraceLoading] = useState<number | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -41,6 +48,14 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
     try { await post('/automation/enqueue', { taskId, action: 'check' }); toast('草稿检查已加入队列', 'success'); load(); bump(); }
     catch (e) { toast((e as Error).message, 'error'); }
     finally { setBusy(''); }
+  };
+
+  const toggleTrace = async (id: number) => {
+    if (traceDetail?.id === id) { setTraceDetail(null); return; }
+    setTraceLoading(id);
+    try { setTraceDetail(await get<any>(`/ai-traces/${id}`)); }
+    catch (e) { toast((e as Error).message, 'error'); }
+    finally { setTraceLoading(null); }
   };
 
   return (
@@ -104,6 +119,40 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+              {data.aiTraces && data.aiTraces.length > 0 && (
+                <div>
+                  <div className="drawer-section-title"><Sparkles size={13} style={{ verticalAlign: -2, marginRight: 5 }} />AI 思考记录 <span style={{ color: 'var(--muted)', fontWeight: 400 }}>共 {data.aiTraces.length} 条</span></div>
+                  <div className="ai-trace-list">
+                    {data.aiTraces.map((trace) => (
+                      <div key={trace.id} className="ai-trace-item">
+                        <button className="ai-trace-head" onClick={() => void toggleTrace(trace.id)}>
+                          <span className={`ai-trace-mode mode-${trace.mode}`}>{
+                            trace.mode === 'transcribe' ? '读图'
+                              : trace.mode === 'transcribe_cache' ? '读图缓存'
+                                : trace.mode === 'verify' ? 'Pro盲答'
+                                  : trace.mode === 'arbitrate' ? 'Pro裁决'
+                                    : trace.mode === 'review' ? '复查' : '作答'
+                          }</span>
+                          <span className="ai-trace-title">{trace.question_index ? `第 ${trace.question_index} 题 · ` : ''}{trace.question_title || `记录 #${trace.id}`}</span>
+                          <span className="ai-trace-answer">{traceLoading === trace.id ? '读取中…' : trace.error ? '失败' : trace.answer || '—'}</span>
+                        </button>
+                        {traceDetail?.id === trace.id && (
+                          <div className="ai-trace-detail">
+                            <div className="ai-trace-meta">{traceDetail.model || '—'} · {formatDate(traceDetail.created_at, 'M月D日 HH:mm:ss')} · {traceDetail.duration_ms != null ? `${(traceDetail.duration_ms / 1000).toFixed(1)}s` : '—'}</div>
+                            <div><b>完整题目数据</b><pre>{traceDetail.question_title || '—'}{'\n'}{traceDetail.options_json || '[]'}{'\n'}{traceDetail.images_json || '[]'}</pre></div>
+                            <div><b>模型输入</b><pre>{traceDetail.request_json || '—'}</pre></div>
+                            <div><b>思考过程 reasoning_content</b><pre>{traceDetail.reasoning || '（无）'}</pre></div>
+                            <div><b>模型原始输出</b><pre>{traceDetail.content || '—'}</pre></div>
+                            <div><b>最终答案</b><pre>{traceDetail.answer || '—'}</pre></div>
+                            {traceDetail.error && <div><b>错误</b><pre>{traceDetail.error}</pre></div>}
+                            <a href={`/api/ai-traces/${trace.id}`} target="_blank" rel="noreferrer" style={{ color: 'var(--blue-2)', fontWeight: 600 }}>查看完整记录 JSON ↗</a>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </>
