@@ -504,11 +504,19 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
   const detail = await client.request(detailUrl);
   const rawPath = detail.text.match(/['"](\/work\/phone\/doHomeWork\?[^'"]+)['"]/)?.[1];
   if (!rawPath) throw new ManualRequired('该任务不是逐题作业页（可能是分组任务或特殊作业），需要人工处理');
-  const doUrl = `https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`;
-  let page = await client.request(doUrl);
+  const startUrl = new URL(`https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`);
+  startUrl.searchParams.set('index', '0');
+  let page = await client.request(startUrl.toString());
   let first: HomeworkQuestion;
   try { first = parseHomeworkPage(page.text); }
   catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`解析作业页失败：${(err as Error).message}`); }
+  // 学习通会记住上次打开到第几题。入口若仍从中途开始，显式带 index=0 重新打开，确保从第一题完整作答。
+  if (first.index !== 0) {
+    page = await client.request(homeworkNextUrl(first.work, 0));
+    try { first = parseHomeworkPage(page.text); }
+    catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`重新打开第 1 题失败：${(err as Error).message}`); }
+    if (first.index !== 0) throw new ManualRequired(`作业入口仍停在第 ${first.index + 1} 题，未能回到第 1 题，需要人工从第 1 题开始`);
+  }
   appendLog(job.id, `共 ${first.total} 题，开始逐题 AI 作答`);
   for (let step = 0; step < first.total; step++) {
     let q: HomeworkQuestion;
