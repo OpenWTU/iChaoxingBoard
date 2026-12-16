@@ -2,8 +2,35 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseChapterCards, parseCourseList, parseCoursePoints, parseDeadline, parseExamList,
-  parseCurriculum, parseWorkList, mergeTimetable,
+  parseCurriculum, parseWorkList, mergeTimetable, parseTaskResultFromHtml,
+  parseCourseRankingContext, parseCourseRankingResult,
 } from '../chaoxing/parsers.ts';
+
+test('parseTaskResultFromHtml 读取已完成作业分数与考试提交时间', () => {
+  const work = parseTaskResultFromHtml('<div class="work">100 分 共14题，客观题14道，主观题0道 查看详情 重做</div>');
+  assert.equal(work.score, 100);
+  assert.equal(work.completedAt, null);
+  assert.equal(parseTaskResultFromHtml('<div>作业报告 100 分 一. 单选题 1 2 查看详情</div>').score, 100);
+  const exam = parseTaskResultFromHtml('<div>交卷成功 本次成绩 100 分 最终成绩 100 分 姓名：测试 提交时间：2026-10-09 17:37 考试用时：25分钟</div>');
+  assert.equal(exam.score, 100);
+  assert.equal(exam.completedAt, new Date('2026-10-09T17:37:00+08:00').toISOString());
+});
+
+test('课程排名上下文与我的排名明细解析', () => {
+  const statPage = `<html><body><div>学生总人数(131)</div>
+    <form id="knowledgeform" action="/mooc-ans/moocAnalysis/progressStatisticData" method="get">
+      <input name="courseId" value="267801386" /><input name="classId" value="156526007" />
+      <input name="cpi" value="563590342" /><input name="openc" value="token" />
+    </form></body></html>`;
+  const ctx = parseCourseRankingContext(statPage, 'https://mooc1.chaoxing.com/mooc-ans/moocAnalysis/statistics-std?x=1');
+  assert.ok(ctx);
+  assert.equal(ctx.totalStudents, 131);
+  assert.equal(ctx.action, 'https://mooc1.chaoxing.com/mooc-ans/moocAnalysis/progressStatisticData');
+  assert.equal(ctx.params.courseId, '267801386');
+  const rankingHtml = `<input id="myinfo" value=" 我的排名：1名&nbsp;&nbsp;任务完成数：77/77&nbsp;&nbsp;讨论数：17&nbsp;&nbsp;章节学习次数：9&nbsp;&nbsp;学习天数：3 " />`;
+  const ranking = parseCourseRankingResult(rankingHtml, ctx.totalStudents);
+  assert.deepEqual(ranking, { rank: 1, total: 131, taskDone: 77, taskTotal: 77, discussions: 17, visits: 9, studyDays: 3 });
+});
 
 test('parseDeadline 优先取截止关键字附近的时间', () => {
   const iso = parseDeadline('发布时间：2026-12-10 08:00 截止时间：2026-12-20 23:59');

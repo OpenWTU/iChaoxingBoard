@@ -85,3 +85,8 @@ export function percent(value: number): string {
   return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 }
 
+export function rankPercentLabel(rank: number | null | undefined, total: number | null | undefined): string {
+  if (!rank || !total || rank < 1 || total < 1) return '';
+  const value = Math.max(0.1, Math.min(100, (rank / total) * 100));
+  return value < 1 ? `前 ${value.toFixed(1)}%` : `前 ${Math.round(value)}%`;
+}

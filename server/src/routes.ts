@@ -390,7 +390,8 @@ api.get('/automation/jobs', (_req, res) => {
 
 api.post('/automation/enqueue', (req, res) => {
   if (req.body?.allChapters) {
-    const count = enqueueAllChapters();
+    const courseId = req.body?.courseId ? String(req.body.courseId) : undefined;
+    const count = enqueueAllChapters(courseId);
     return res.status(202).json({ queued: count });
   }
   const taskId = String(req.body?.taskId || '');

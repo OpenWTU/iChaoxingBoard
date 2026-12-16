@@ -54,6 +54,12 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
               <div className="drawer-facts">
                 <div className="fact"><span>所属课程</span><b>{data.task.course_name || '未关联课程'}</b></div>
                 <div className="fact"><span>来源状态</span><b>{data.task.status || (data.task.kind === 'todo' ? '手动待办' : '—')}</b></div>
+                {typeof data.task.score === 'number' && (
+                  <div className="fact"><span>成绩</span><b className="score-text">{data.task.score} 分</b></div>
+                )}
+                {data.task.completed && data.task.completed_at && (
+                  <div className="fact"><span>完成时间</span><b>{formatFull(data.task.completed_at)}</b></div>
+                )}
                 <div className="fact"><span>截止时间</span><b>{formatFull(data.task.deadline)}</b></div>
                 <div className="fact"><span>距离现在</span><b className={data.task.overdue ? 'text-urgent' : ''}>{countdownLabel(data.task.deadline, Boolean(data.task.completed))}</b></div>
                 <div className="fact"><span>预计用时</span><b>{data.task.estimated_minutes || 45} 分钟</b></div>
@@ -102,7 +108,7 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
           <div className="drawer-foot">
             {data.task.url || data.task.detail_url ? (
               <a className="btn btn-primary btn-sm" href={data.task.url || data.task.detail_url} target="_blank" rel="noreferrer">
-                <ExternalLink size={14} /> 去学习通处理
+                <ExternalLink size={14} /> {data.task.completed ? '查看学习通记录' : '去学习通处理'}
               </a>
             ) : null}
             {!data.task.completed && (
@@ -131,7 +137,7 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
 function statusText(status: string): string {
   const map: Record<string, string> = {
     queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', manual_required: '需要人工处理',
-    cancelled: '已取消',
+    awaiting_submit: '待手动提交', cancelled: '已取消',
   };
   return map[status] || status;
 }

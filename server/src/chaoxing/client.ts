@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import * as cheerio from 'cheerio';
 import {
   parseActiveList, parseChapterCards, parseCourseList, parseCoursePoints, parseExamList,
   parseWorkList, parseCurriculum, mergeTimetable, extractDeadlineFromHtml, cleanText,
-  type ParsedCourse, type ChapterJob, type ParsedMobileTask, type TimetableLesson,
+  parseTaskResultFromHtml, parseCourseRankingContext, parseCourseRankingResult,
+  type ParsedCourse, type ChapterJob, type ParsedMobileTask, type TimetableLesson, type CourseRanking,
 } from './parsers.ts';
 
 const AES_KEY = 'u2oh6Vu^HWe4_AES';
@@ -285,10 +287,42 @@ export class ChaoxingClient {
     return [...parseWorkList(worksRes.text), ...parseExamList(examsRes.text)];
   }
 
-  async fetchDetailDeadline(detailUrl: string): Promise<{ startAt: string | null; deadline: string | null; title?: string; rawText?: string }> {
+  async fetchDetailDeadline(detailUrl: string): Promise<{
+    startAt: string | null; deadline: string | null; score: number | null; completedAt: string | null; title?: string; rawText?: string;
+  }> {
     const res = await this.request(detailUrl);
     const dates = extractDeadlineFromHtml(res.text);
-    return { ...dates, rawText: cleanText(res.text).slice(0, 2000) };
+    const result = parseTaskResultFromHtml(res.text);
+    return { ...dates, ...result, rawText: cleanText(res.text).slice(0, 2000) };
+  }
+
+  /** 读取学习通课程“进度统计”里的我的排名与详细指标。 */
+  async fetchCourseRanking(course: ParsedCourse): Promise<CourseRanking | null> {
+    const mainUrl = `https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=${encodeURIComponent(course.courseId)}&clazzid=${encodeURIComponent(course.classId)}&vc=1&cpi=${encodeURIComponent(course.cpi || '0')}`;
+    const main = await this.request(mainUrl);
+    const $ = cheerio.load(main.text);
+    let statHref = '';
+    $('a').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      if (!statHref && (/^统计$/.test(cleanText($(el).text())) || href.includes('statistics-std'))) statHref = href;
+    });
+    if (!statHref) statHref = $('[href*="statistics-std"]').first().attr('href') || '';
+    if (!statHref) return null;
+    let statUrl: string;
+    try { statUrl = new URL(statHref.startsWith('//') ? `https:${statHref}` : statHref, main.finalUrl || 'https://mooc1.chaoxing.com').toString(); }
+    catch { return null; }
+    const stats = await this.request(statUrl, { headers: { Referer: main.finalUrl } });
+    const ctx = parseCourseRankingContext(stats.text, statUrl);
+    if (!ctx) return null;
+    const dataUrl = new URL(ctx.action);
+    for (const [key, value] of Object.entries(ctx.params)) dataUrl.searchParams.set(key, value);
+    dataUrl.searchParams.set('rank', '0');
+    dataUrl.searchParams.set('pageSize', '30');
+    dataUrl.searchParams.set('pageNum', '1');
+    const dataRes = await this.request(dataUrl.toString(), {
+      headers: { Referer: statUrl, 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    return parseCourseRankingResult(dataRes.text, ctx.totalStudents);
   }
 
   async fetchTimetable(): Promise<{ termStart: string | null; currentWeek: number; maxWeek: number; lessons: TimetableLesson[] }> {

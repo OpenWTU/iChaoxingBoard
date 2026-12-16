@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, BookOpen, GraduationCap } from 'lucide-react';
+import { ArrowUpRight, BookOpen, GraduationCap, Trophy } from 'lucide-react';
 import { get, patch } from '../api';
 import { useApp } from '../context';
 import type { Course } from '../types';
-import { formatDate, percent } from '../utils';
+import { formatDate, percent, rankPercentLabel } from '../utils';
 
 export default function CoursesPage() {
   const { refreshKey, bump, toast } = useApp();
@@ -38,7 +38,7 @@ export default function CoursesPage() {
       <div className="page-head">
         <div>
           <h1>课程</h1>
-          <p>每门课的完成进度、待办任务和下一场截止都放在这里。自动排程按课程单独开关，默认全部关闭，只有你打开的课程才会排入学习时段。</p>
+          <p>每门课的完成进度、我的班级排名、待办任务和下一场截止都放在这里。排名来自学习通“进度统计”，详细到任务完成、讨论、章节学习和学习天数。</p>
         </div>
         <div className="page-head-actions">
           <span className="chip blue"><BookOpen size={13} /> {courses.length} 门课程</span>
@@ -64,6 +64,22 @@ export default function CoursesPage() {
                     </div>
                     <div className="ring"><span>{pct}%</span></div>
                   </div>
+                  {typeof c.course_rank === 'number' ? (
+                    <div className="course-rank-block">
+                      <div className="course-rank-head">
+                        <span className="course-rank-badge"><Trophy size={12} /> 第 {c.course_rank} 名{c.rank_total ? ` / ${c.rank_total} 人` : ''}</span>
+                        <span className="course-rank-pct">{rankPercentLabel(c.course_rank, c.rank_total)}</span>
+                      </div>
+                      <div className="course-rank-detail">
+                        <span>任务 {c.rank_task_done ?? '—'}/{c.rank_task_total ?? '—'}</span>
+                        <span>讨论 {c.rank_discussions ?? '—'}</span>
+                        <span>访问 {c.rank_visits ?? '—'}</span>
+                        <span>学习 {c.rank_study_days ?? '—'} 天</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="course-rank-empty">学习通暂无这门课的排名数据</div>
+                  )}
                   <div className="course-foot">
                     <div className="course-counts">
                       <div><b>{c.pending_count ?? 0}</b><span>待办</span></div>

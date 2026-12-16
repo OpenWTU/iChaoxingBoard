@@ -15,6 +15,14 @@ export interface CourseRow {
   task_done: number;
   progress: number;
   auto_plan_enabled: number;
+  course_rank: number | null;
+  rank_total: number | null;
+  rank_task_done: number | null;
+  rank_task_total: number | null;
+  rank_discussions: number | null;
+  rank_visits: number | null;
+  rank_study_days: number | null;
+  rank_updated_at: string | null;
   hidden: number;
   synced_at: string | null;
   raw: string;
@@ -31,6 +39,7 @@ export interface TaskRow {
   title: string;
   description: string;
   status: string;
+  score: number | null;
   deadline: string | null;
   start_at: string | null;
   completed: number;
@@ -62,6 +71,8 @@ export interface RawChaoxingTask {
   deadline?: string | null;
   startAt?: string | null;
   completed?: boolean;
+  completedAt?: string | null;
+  score?: number | null;
   estimatedMinutes?: number;
   priority?: number;
   url?: string;

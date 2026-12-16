@@ -289,6 +289,92 @@ export function parseExamList(html: string): ParsedMobileTask[] {
 
 export interface DeadlineInfo { startAt: string | null; deadline: string | null; }
 
+export interface TaskResultInfo { score: number | null; completedAt: string | null; }
+
+/** 从已完成作业/考试的详情页读取成绩和提交时间。 */
+export function parseTaskResultFromHtml(html: string, now = new Date()): TaskResultInfo {
+  const text = cleanText(html);
+  let score: number | null = null;
+  const scorePatterns = [
+    /(?:最终成绩|最终得分)\s*[：:]?\s*(\d+(?:\.\d+)?)\s*分?/,
+    /(?:本次成绩|本次得分)\s*[：:]?\s*(\d+(?:\.\d+)?)\s*分?/,
+    /(?:作业报告|学习报告)\s*[：:]?\s*(\d+(?:\.\d+)?)\s*分/,
+    /(?:我的成绩|作业成绩|考试成绩|总成绩|成绩|得分)\s*[：:]?\s*(\d+(?:\.\d+)?)\s*分?/,
+    /(?:^|\s)(\d+(?:\.\d+)?)\s*分(?=\s*(?:共|查看|重做|已|$|[；;，,。]))/,
+    /(?:^|\s)(\d+(?:\.\d+)?)\s*分(?=\s|$|[，,；;。])/,
+  ];
+  for (const pattern of scorePatterns) {
+    const match = text.match(pattern);
+    if (match) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value)) { score = value; break; }
+    }
+  }
+  const submittedMatch = text.match(/(?:提交时间|交卷时间|完成时间)\s*[：:]\s*(20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s+\d{1,2}[:：]\d{1,2})/);
+  const completedAt = submittedMatch ? parseDeadline(submittedMatch[1], now) : null;
+  return { score, completedAt };
+}
+
+export interface CourseRankingContext {
+  action: string;
+  params: Record<string, string>;
+  totalStudents: number | null;
+}
+
+export interface CourseRanking {
+  rank: number;
+  total: number | null;
+  taskDone: number | null;
+  taskTotal: number | null;
+  discussions: number | null;
+  visits: number | null;
+  studyDays: number | null;
+}
+
+/** 从课程“进度统计”页提取取数表单与学生总人数。 */
+export function parseCourseRankingContext(html: string, pageUrl: string): CourseRankingContext | null {
+  const $ = cheerio.load(html);
+  const form = $('#knowledgeform').first();
+  const actionAttr = form.attr('action') || '';
+  if (!form.length || !actionAttr) return null;
+  let action = '';
+  try { action = new URL(actionAttr, pageUrl).toString(); } catch { return null; }
+  const params: Record<string, string> = {};
+  form.find('input[name]').each((_, el) => { params[String($(el).attr('name'))] = String($(el).attr('value') || ''); });
+  const body = $('body').clone();
+  body.find('script, style').remove();
+  const text = cleanText(body.text());
+  const match = text.match(/学生总人数\s*[（(]\s*(\d+)\s*[）)]/);
+  const totalStudents = match ? Number(match[1]) : null;
+  return { action, params, totalStudents: Number.isFinite(totalStudents) ? totalStudents : null };
+}
+
+/** 从进度统计 AJAX 响应读取我的排名与详细指标。 */
+export function parseCourseRankingResult(html: string, totalStudents: number | null): CourseRanking | null {
+  const $ = cheerio.load(html);
+  const rawInfo = String($('#myinfo').attr('value') || '');
+  const text = cleanText(rawInfo);
+  if (!text) return null;
+  const num = (pattern: RegExp): number | null => {
+    const match = text.match(pattern);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+  };
+  const rank = num(/我的排名\s*[：:]\s*(\d+)\s*名/);
+  if (rank == null) return null;
+  const taskPair = text.match(/任务完成数\s*[：:]\s*(\d+)\s*\/\s*(\d+)/);
+  return {
+    rank,
+    total: totalStudents,
+    taskDone: taskPair ? Number(taskPair[1]) : null,
+    taskTotal: taskPair ? Number(taskPair[2]) : null,
+    discussions: num(/讨论数\s*[：:]\s*(\d+)/),
+    visits: num(/章节学习次数\s*[：:]\s*(\d+)/),
+    studyDays: num(/学习天数\s*[：:]\s*(\d+)/),
+  };
+}
+
 export function extractDeadlineFromHtml(html: string, now = new Date()): DeadlineInfo {
   const text = cleanText(html);
   const dateExpr = '((?:20\\d{2}[-/.年])?\\d{1,2}[-/.月]\\d{1,2}日?\\s*\\d{1,2}[:：]\\d{1,2})';

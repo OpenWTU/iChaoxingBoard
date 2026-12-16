@@ -49,6 +49,9 @@ export default function TaskRow({ task, onOpen }: Props) {
         </div>
       </div>
       <div className="task-side">
+        {completed && typeof task.score === 'number' && (
+          <span className="score-pill" title="学习通成绩">{task.score} 分</span>
+        )}
         {task.deadline && !completed && (
           <span className={cx('deadline-pill', task.overdue && 'urgent', task.dueSoon && 'soon')}>{countdownLabel(task.deadline)}</span>
         )}

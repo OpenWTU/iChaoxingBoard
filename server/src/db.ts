@@ -32,6 +32,14 @@ export function initDb(): void {
       task_done INTEGER NOT NULL DEFAULT 0,
       progress REAL NOT NULL DEFAULT 0,
       auto_plan_enabled INTEGER NOT NULL DEFAULT 0,
+      course_rank INTEGER,
+      rank_total INTEGER,
+      rank_task_done INTEGER,
+      rank_task_total INTEGER,
+      rank_discussions INTEGER,
+      rank_visits INTEGER,
+      rank_study_days INTEGER,
+      rank_updated_at TEXT,
       hidden INTEGER NOT NULL DEFAULT 0,
       synced_at TEXT,
       raw TEXT DEFAULT '',
@@ -50,6 +58,7 @@ export function initDb(): void {
       title TEXT NOT NULL,
       description TEXT DEFAULT '',
       status TEXT DEFAULT '',
+      score REAL,
       deadline TEXT,
       start_at TEXT,
       completed INTEGER NOT NULL DEFAULT 0,
@@ -164,11 +173,25 @@ export function initDb(): void {
     );
   `);
 
-  // 旧版本数据库升级：课程级自动排程开关，默认关闭
-  const courseColumns = db.prepare('PRAGMA table_info(courses)').all() as Array<{ name: string }>;
-  if (!courseColumns.some((column) => column.name === 'auto_plan_enabled')) {
-    db.exec('ALTER TABLE courses ADD COLUMN auto_plan_enabled INTEGER NOT NULL DEFAULT 0');
-  }
+  // 旧版本数据库升级
+  const addMissingColumns = (table: string, columns: Array<[string, string]>) => {
+    const existing = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name));
+    for (const [name, ddl] of columns) {
+      if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  addMissingColumns('courses', [
+    ['auto_plan_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['course_rank', 'INTEGER'],
+    ['rank_total', 'INTEGER'],
+    ['rank_task_done', 'INTEGER'],
+    ['rank_task_total', 'INTEGER'],
+    ['rank_discussions', 'INTEGER'],
+    ['rank_visits', 'INTEGER'],
+    ['rank_study_days', 'INTEGER'],
+    ['rank_updated_at', 'TEXT'],
+  ]);
+  addMissingColumns('tasks', [['score', 'REAL']]);
 }
 
 initDb();

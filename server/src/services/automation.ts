@@ -42,8 +42,10 @@ export function enqueueTask(taskId: string, kind = 'chapter', title?: string): n
   return Number(result.lastInsertRowid);
 }
 
-export function enqueueAllChapters(): number {
-  const tasks = all<TaskRow>("SELECT * FROM tasks WHERE kind = 'chapter' AND active = 1 AND completed = 0 AND ignored = 0");
+export function enqueueAllChapters(courseId?: string): number {
+  const tasks = courseId
+    ? all<TaskRow>("SELECT * FROM tasks WHERE kind = 'chapter' AND active = 1 AND completed = 0 AND ignored = 0 AND course_id = ?", courseId)
+    : all<TaskRow>("SELECT * FROM tasks WHERE kind = 'chapter' AND active = 1 AND completed = 0 AND ignored = 0");
   let count = 0;
   for (const task of tasks) {
     const existing = get<{ id: number }>("SELECT id FROM automation_jobs WHERE task_id = ? AND status IN ('queued','running')", task.id);

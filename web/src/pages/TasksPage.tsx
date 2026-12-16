@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Cpu, ListFilter, Plus, Search, X } from 'lucide-react';
+import { Cpu, ListFilter, Plus, Search, Trophy, X } from 'lucide-react';
 import { get, post } from '../api';
 import { useApp } from '../context';
 import type { Course, Task } from '../types';
@@ -55,7 +55,7 @@ export default function TasksPage() {
   const [status, setStatus] = useState('active');
   const [search, setSearch] = useState('');
   const [courseId, setCourseId] = useState('');
-  const [sort, setSort] = useState<'deadline' | 'priority' | 'course'>('deadline');
+  const [sort, setSort] = useState<'deadline' | 'priority' | 'course' | 'score'>('deadline');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [activeCounts, setActiveCounts] = useState<Task[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
@@ -95,14 +95,15 @@ export default function TasksPage() {
   };
 
   const countsByKind = useMemo(() => {
-    const map: Record<string, number> = { all: activeCounts.length };
+    const source = status === 'active' ? activeCounts : tasks;
+    const map: Record<string, number> = { all: source.length };
     for (const tab of KIND_TABS) {
       if (tab.key === 'all') continue;
       const allowed = KIND_QUERY[tab.key];
-      map[tab.key] = activeCounts.filter((t) => allowed.includes(t.kind)).length;
+      map[tab.key] = source.filter((t) => allowed.includes(t.kind)).length;
     }
     return map;
-  }, [activeCounts]);
+  }, [activeCounts, tasks, status]);
 
   const visible = useMemo(() => {
     const allowed = KIND_QUERY[kindTab] || [];
@@ -113,7 +114,13 @@ export default function TasksPage() {
       if (q && !(`${t.title} ${t.course_name} ${t.description}`.toLowerCase().includes(q))) return false;
       return true;
     });
-    if (sort === 'priority') list = [...list].sort((a, b) => b.priorityScore - a.priorityScore);
+    if (sort === 'score') list = [...list].sort((a, b) => {
+      const as = typeof a.score === 'number' ? a.score : Number.NEGATIVE_INFINITY;
+      const bs = typeof b.score === 'number' ? b.score : Number.NEGATIVE_INFINITY;
+      if (bs !== as) return bs - as;
+      return String(b.completed_at || '').localeCompare(String(a.completed_at || ''));
+    });
+    else if (sort === 'priority') list = [...list].sort((a, b) => b.priorityScore - a.priorityScore);
     else if (sort === 'course') list = [...list].sort((a, b) => (a.course_name || 'zzz').localeCompare(b.course_name || 'zzz', 'zh-CN'));
     else list = [...list].sort((a, b) => {
       if (!a.deadline && !b.deadline) return 0;
@@ -134,11 +141,26 @@ export default function TasksPage() {
     return GROUP_ORDER.filter((k) => map.has(k)).map((k) => ({ key: k, tasks: map.get(k)! }));
   }, [visible]);
 
-  const autoAll = async () => {
-    if (!window.confirm('将把所有未完成的章节任务加入自动化队列。视频、阅读、文档与章节测验会依次处理；需要人工的会停下来提示。继续吗？')) return;
+  const gradeSummary = useMemo(() => {
+    const assessments = visible.filter((t) => (t.kind === 'homework' || t.kind === 'exam') && t.completed);
+    const graded = assessments.filter((t) => typeof t.score === 'number');
+    const total = graded.reduce((sum, t) => sum + Number(t.score || 0), 0);
+    return {
+      completed: assessments.length,
+      graded: graded.length,
+      average: graded.length ? total / graded.length : null,
+      highest: graded.length ? Math.max(...graded.map((t) => Number(t.score))) : null,
+      fullCount: graded.filter((t) => Number(t.score) >= 100).length,
+    };
+  }, [visible]);
+
+  const autoAll = async (onlyCurrentCourse = false) => {
+    const targetCourseId = onlyCurrentCourse ? courseId : '';
+    const targetName = targetCourseId ? (courses.find((c) => c.id === targetCourseId)?.name || '当前课程') : '';
+    if (!window.confirm(`将把${targetCourseId ? `《${targetName}》` : '所有课程'}的未完成章节任务加入自动化队列？视频、阅读、文档会真实完成；章节测验默认只保存草稿，需要你手动提交，交卷前不会标记章节完成。继续吗？`)) return;
     setAutoBusy(true);
     try {
-      const res = await post<{ queued: number }>('/automation/enqueue', { allChapters: true });
+      const res = await post<{ queued: number }>('/automation/enqueue', { allChapters: true, ...(targetCourseId ? { courseId: targetCourseId } : {}) });
       toast(res.queued > 0 ? `已加入 ${res.queued} 个章节任务` : '没有需要新加入的章节任务', 'success');
       bump();
     } catch (e) { toast((e as Error).message, 'error'); }
@@ -153,7 +175,12 @@ export default function TasksPage() {
           <p>作业、考试、章节任务点、课堂活动和通知都被拆成可勾选的条目，按截止时间分组，先处理最近的。</p>
         </div>
         <div className="page-head-actions">
-          <button className="btn btn-soft" onClick={() => void autoAll()} disabled={autoBusy}>
+          <button className="btn" onClick={() => {
+            setStatus('completed'); setKindTab('all'); searchParams.delete('kind'); setSearchParams(searchParams, { replace: true }); setSort('score');
+          }}>
+            <Trophy size={15} /> 已完成成绩
+          </button>
+          <button className="btn btn-soft" onClick={() => void autoAll(false)} disabled={autoBusy}>
             <Cpu size={15} /> {autoBusy ? '加入中…' : '自动学习全部章节'}
           </button>
           <button className="btn btn-primary" onClick={() => setNewOpen(true)}><Plus size={15} /> 添加待办</button>
@@ -179,6 +206,7 @@ export default function TasksPage() {
           </select>
           <select className="select inline-select" value={sort} onChange={(e) => setSort(e.target.value as any)} aria-label="排序方式">
             <option value="deadline">按截止时间</option>
+            <option value="score">按分数</option>
             <option value="priority">按优先级</option>
             <option value="course">按课程</option>
           </select>
@@ -187,12 +215,29 @@ export default function TasksPage() {
 
       <div className="toolbar" style={{ marginBottom: 15 }}>
         <div className="tabs" style={{ border: 0, background: 'transparent', padding: 0, gap: 2 }}>
-          {[['active', '待处理'], ['inbox', '含忽略'], ['completed', '已完成'], ['ignored', '已忽略'], ['all', '全部']].map(([k, label]) => (
+          {[['active', '待处理'], ['inbox', '含忽略'], ['completed', '已完成/成绩'], ['ignored', '已忽略'], ['all', '全部']].map(([k, label]) => (
             <button key={k} className={cx('tab', status === k && 'active')} onClick={() => setStatus(k)}>{label}</button>
           ))}
         </div>
-        <span className="section-kicker"><ListFilter size={12} style={{ verticalAlign: -2, marginRight: 5 }} />当前显示 {visible.length} 条</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          {kindTab === 'chapter' && status === 'active' && (
+            <button className="btn btn-soft btn-sm" onClick={() => void autoAll(true)} disabled={autoBusy}>
+              <Cpu size={13} /> {autoBusy ? '加入中…' : courseId ? '批量完成本课程章节' : '批量完成全部章节'}
+            </button>
+          )}
+          <span className="section-kicker"><ListFilter size={12} style={{ verticalAlign: -2, marginRight: 5 }} />当前显示 {visible.length} 条</span>
+        </div>
       </div>
+
+      {status === 'completed' && (
+        <div className="grade-strip">
+          <div><span>已完成考试/作业</span><b>{gradeSummary.completed}</b></div>
+          <div><span>已出分</span><b>{gradeSummary.graded}</b></div>
+          <div><span>平均分</span><b>{gradeSummary.average == null ? '—' : gradeSummary.average.toFixed(1)}</b></div>
+          <div><span>最高分</span><b>{gradeSummary.highest == null ? '—' : gradeSummary.highest}</b></div>
+          <div><span>100 分及以上</span><b>{gradeSummary.fullCount}</b></div>
+        </div>
+      )}
 
       {error && <div className="inline-error"><span>任务读取失败：{error}</span><button className="btn btn-sm" onClick={() => void load()}>重试</button></div>}
 
@@ -235,4 +280,3 @@ export default function TasksPage() {
     </div>
   );
 }
-

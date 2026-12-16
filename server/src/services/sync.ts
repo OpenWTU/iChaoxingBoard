@@ -28,13 +28,13 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
   run(`
     INSERT INTO tasks(
       id, source, source_id, kind, subtype, course_id, course_name, title, description, status,
-      deadline, start_at, completed, completed_at, completion_source, active, ignored, pinned,
+      score, deadline, start_at, completed, completed_at, completion_source, active, ignored, pinned,
       priority, estimated_minutes, url, detail_url, parent_id, raw, first_seen_at, last_seen_at, synced_at
-    ) VALUES (?, 'chaoxing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, 'chaoxing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(source, source_id) DO UPDATE SET
       kind = excluded.kind, subtype = excluded.subtype, course_id = excluded.course_id,
       course_name = excluded.course_name, title = excluded.title, description = excluded.description,
-      status = excluded.status, deadline = excluded.deadline, start_at = excluded.start_at,
+      status = excluded.status, score = excluded.score, deadline = excluded.deadline, start_at = excluded.start_at,
       completed = excluded.completed, completed_at = CASE WHEN excluded.completed = 1 AND tasks.completed = 0 THEN excluded.completed_at ELSE tasks.completed_at END,
       completion_source = excluded.completion_source, active = excluded.active,
       estimated_minutes = excluded.estimated_minutes, url = excluded.url, detail_url = excluded.detail_url,
@@ -42,7 +42,7 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
       synced_at = excluded.synced_at
   `, id, raw.sourceId, raw.kind, raw.subtype || '', raw.courseId || null,
     raw.courseName || courseNameFallback, raw.title, raw.description || '', raw.status || '',
-    raw.deadline || null, raw.startAt || null, completed, completed ? (existing?.completed_at || now) : null,
+    raw.score ?? null, raw.deadline || null, raw.startAt || null, completed, completed ? (existing?.completed_at || raw.completedAt || now) : null,
     completionSource, active, raw.priority ?? 0, raw.estimatedMinutes ?? 45, raw.url || '',
     raw.detailUrl || '', raw.parentId || null, JSON.stringify(raw.raw ?? {}), existing?.first_seen_at || now, now, now);
   return { id, created: !existing };
@@ -74,6 +74,14 @@ function isPendingExam(status: string): boolean {
   return /未开始|待考试|待参加|考试中|进行中|待做|未参加/.test(s) || s === '';
 }
 
+function isCompletedHomework(status: string): boolean {
+  return /已完成|已批阅|已批改|已提交|已交/.test(String(status || ''));
+}
+
+function isCompletedExam(status: string): boolean {
+  return /已完成|已交卷|已批改|已结束|缺考/.test(String(status || ''));
+}
+
 function cleanOldMissing(kindSql: string, ids: string[]): void {
   if (ids.length === 0) {
     run(`UPDATE tasks SET active = 0 WHERE source = 'chaoxing' AND active = 1 AND completed = 0 AND ${kindSql}`);
@@ -92,6 +100,7 @@ export interface SyncSummary {
   finishedAt: string;
   courses: number;
   timetable: number;
+  rankings: number;
   tasks: { new: number; total: number };
   byKind: Record<string, number>;
   warnings: string[];
@@ -109,7 +118,7 @@ async function doSync(mode: string): Promise<SyncSummary> {
   const runResult = run('INSERT INTO sync_runs(mode, status, started_at) VALUES (?, ?, ?)', mode, 'running', startedAt);
   const runId = Number(runResult.lastInsertRowid);
   const summary: SyncSummary = {
-    ok: false, runId, startedAt, finishedAt: startedAt, courses: 0, timetable: 0,
+    ok: false, runId, startedAt, finishedAt: startedAt, courses: 0, timetable: 0, rankings: 0,
     tasks: { new: 0, total: 0 }, byKind: {}, warnings: [],
   };
   try {
@@ -132,8 +141,11 @@ async function doSync(mode: string): Promise<SyncSummary> {
     const seenWorkExamIds: string[] = [];
     try {
       const mobileTasks = await client.fetchWorkAndExam();
-      const pending = mobileTasks.filter((t) => t.kind === 'homework' ? isPendingHomework(t.status) : isPendingExam(t.status));
-      for (const t of pending) {
+      const eligible = mobileTasks.filter((t) => t.kind === 'homework'
+        ? (isPendingHomework(t.status) || isCompletedHomework(t.status))
+        : (isPendingExam(t.status) || isCompletedExam(t.status)));
+      for (const t of eligible) {
+        const sourceCompleted = t.kind === 'homework' ? isCompletedHomework(t.status) : isCompletedExam(t.status);
         const courseKey = `${t.courseId}:${t.classId}`;
         let course = courseMap.get(courseKey);
         if (!course) {
@@ -143,11 +155,13 @@ async function doSync(mode: string): Promise<SyncSummary> {
             if (matched) course = courseMap.get(`${matched.courseId}:${matched.classId}`);
           }
         }
-        let dates: { startAt: string | null; deadline: string | null } = { startAt: null, deadline: null };
+        let detail: { startAt: string | null; deadline: string | null; score: number | null; completedAt: string | null; rawText?: string } = {
+          startAt: null, deadline: null, score: null, completedAt: null,
+        };
         try {
-          if (t.detailUrl) dates = await client.fetchDetailDeadline(t.detailUrl);
+          if (t.detailUrl) detail = await client.fetchDetailDeadline(t.detailUrl);
         } catch (error) {
-          summary.warnings.push(`读取${t.kind === 'exam' ? '考试' : '作业'}详情失败：${t.title}（${(error as Error).message}）`);
+          summary.warnings.push(`读取${sourceCompleted ? '已完成' : ''}${t.kind === 'exam' ? '考试' : '作业'}详情失败：${t.title}（${(error as Error).message}）`);
         }
         const raw: RawChaoxingTask = {
           sourceId: t.sourceId,
@@ -157,12 +171,16 @@ async function doSync(mode: string): Promise<SyncSummary> {
           courseName: course?.name || t.courseName || '未知课程',
           title: t.title,
           status: t.status,
-          deadline: dates.deadline,
-          startAt: dates.startAt,
+          description: sourceCompleted && detail.rawText ? detail.rawText.slice(0, 300) : '',
+          deadline: detail.deadline,
+          startAt: detail.startAt,
+          completed: sourceCompleted,
+          completedAt: sourceCompleted ? detail.completedAt : null,
+          score: sourceCompleted ? detail.score : null,
           estimatedMinutes: t.kind === 'exam' ? 90 : 45,
           url: t.detailUrl,
           detailUrl: t.detailUrl,
-          raw: t,
+          raw: { ...t, detailText: detail.rawText ? detail.rawText.slice(0, 600) : undefined },
         };
         const res = upsertTask(raw);
         seenWorkExamIds.push(res.id);
@@ -204,6 +222,19 @@ async function doSync(mode: string): Promise<SyncSummary> {
         }
       } catch (error) {
         summary.warnings.push(`${course.name} 章节同步失败：${(error as Error).message}`);
+      }
+
+      try {
+        const ranking = await client.fetchCourseRanking(course);
+        if (ranking) {
+          run(`UPDATE courses SET course_rank = ?, rank_total = ?, rank_task_done = ?, rank_task_total = ?,
+                rank_discussions = ?, rank_visits = ?, rank_study_days = ?, rank_updated_at = ? WHERE id = ?`,
+            ranking.rank, ranking.total, ranking.taskDone, ranking.taskTotal,
+            ranking.discussions, ranking.visits, ranking.studyDays, nowIso(), stored.id);
+          summary.rankings++;
+        }
+      } catch (error) {
+        summary.warnings.push(`${course.name} 排名同步失败：${(error as Error).message}`);
       }
 
       try {
