@@ -79,11 +79,10 @@ export default function AutomationPage() {
 
   const submitJobDraft = async (job: AutomationJob) => {
     if (!job.task_id) return;
-    if (!window.confirm('确认提交这份作业的已保存草稿？提交后学习通会正式交卷。')) return;
     setBusy(`submit-${job.id}`);
     try {
-      await post('/automation/enqueue', { taskId: job.task_id, action: 'submit' });
-      toast('提交作业已加入队列', 'success'); await load(); bump();
+      const res = await post<{ jobId: number; message: string }>(`/automation/homework/${encodeURIComponent(job.task_id)}/submit`);
+      toast(res.message || '作业已提交', 'success'); await load(); bump();
     } catch (e) { toast((e as Error).message, 'error'); }
     finally { setBusy(''); }
   };
@@ -114,7 +113,7 @@ export default function AutomationPage() {
 
       <div className="info-banner">
         <Info size={16} />
-        <div><b>它会怎么工作：</b>默认安全模式：章节测验与独立逐题作业都会逐题 AI 作答并保存为草稿，最后一题也仅保存，不提交试卷/作业；作业队列会停在“待手动提交”，你核对后可在该条目的“提交”按钮或原页面手动提交。只有在设置 → AI 答题里显式打开“允许 AI 自动提交”才会自动交卷。题干或选项中的图片会自动下载并交给多模态 AI 识别；分组任务、主观/编程题、正式考试与课堂签到遇到限制时会转人工。</div>
+        <div><b>它会怎么工作：</b>默认安全模式：章节测验与独立逐题作业都会逐题 AI 作答并保存为草稿，最后一题也仅保存，不提交试卷/作业；作业队列会停在“待手动提交”，你核对后可直接点该条目的“提交”（等同学习通提交按钮）或去原页面提交。只有在设置 → AI 答题里显式打开“允许 AI 自动提交”才会自动交卷。题干或选项中的图片会自动下载并交给多模态 AI 识别；分组任务、主观/编程题、正式考试与课堂签到遇到限制时会转人工。</div>
       </div>
 
       <div className="auto-status-grid">
@@ -158,22 +157,22 @@ export default function AutomationPage() {
                     {(job.status === 'running' || job.progress > 0) && (
                       <div className="auto-progress"><i style={{ width: `${job.status === 'completed' ? 100 : job.progress}%` }} /></div>
                     )}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 9, alignItems: 'center' }}>
-                      <button className="btn btn-link btn-sm" onClick={() => toggleExpand(job.id)}>{open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} {open ? '收起日志' : '查看日志'}</button>
-                      {job.status === 'queued' && <button className="btn btn-sm" onClick={() => void cancelJob(job)}><CircleX size={13} /> 取消</button>}
+                    <div className="auto-actions">
                       {job.task_kind === 'homework' && job.status === 'awaiting_submit' && job.task_id && (
                         <>
-                          <button className="btn btn-primary btn-sm" onClick={() => void submitJobDraft(job)} disabled={busy !== ''}>
-                            <Send size={13} /> {busy === `submit-${job.id}` ? '入队中…' : '提交'}
+                          <button className="btn btn-submit btn-sm" onClick={() => void submitJobDraft(job)} disabled={busy !== ''}>
+                            <Send size={13} /> {busy === `submit-${job.id}` ? '提交中…' : '提交'}
                           </button>
                           <button className="btn btn-soft btn-sm" onClick={() => void checkJobDraft(job)} disabled={busy !== ''}>
                             <ClipboardCheck size={13} /> {busy === `check-${job.id}` ? '入队中…' : '检查答案'}
                           </button>
                         </>
                       )}
-                      {['manual_required', 'failed', 'cancelled'].includes(job.status) && job.task_id && <button className="btn btn-sm" onClick={() => void retryFromJob(job)} disabled={busy === `retry-${job.id}`}><RotateCcw size={13} /> 重新处理</button>}
-                      {job.task_url && <a className="btn btn-sm btn-soft" href={job.task_url} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 去学习通</a>}
-                      <span className="section-kicker" style={{ marginLeft: 'auto' }}>#{job.id}{job.finished_at ? ` · ${formatDate(job.finished_at, 'M月D日 HH:mm')}` : ''}</span>
+                      {job.status === 'queued' && <button className="btn btn-sm" onClick={() => void cancelJob(job)}><CircleX size={13} /> 取消</button>}
+                      {['manual_required', 'failed', 'cancelled'].includes(job.status) && job.task_id && <button className="btn btn-soft btn-sm" onClick={() => void retryFromJob(job)} disabled={busy === `retry-${job.id}`}><RotateCcw size={13} /> 重新处理</button>}
+                      {job.task_url && <a className="btn btn-ghost btn-sm" href={job.task_url} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 去学习通</a>}
+                      <button className="btn btn-link btn-sm auto-log-link" onClick={() => toggleExpand(job.id)}>{open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} {open ? '收起日志' : '查看日志'}</button>
+                      <span className="section-kicker auto-meta">#{job.id}{job.finished_at ? ` · ${formatDate(job.finished_at, 'M月D日 HH:mm')}` : ''}</span>
                     </div>
                     {open && <div className="auto-log">{job.log || '暂时没有日志。'}</div>}
                   </div>

@@ -113,24 +113,24 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
         </div>
         {data && (
           <div className="drawer-foot">
-            {data.task.url || data.task.detail_url ? (
-              <a className="btn btn-primary btn-sm" href={data.task.url || data.task.detail_url} target="_blank" rel="noreferrer">
-                <ExternalLink size={14} /> {data.task.completed ? '查看学习通记录' : '去学习通处理'}
-              </a>
-            ) : null}
-            {!data.task.completed && (
-              <button className="btn btn-soft btn-sm" disabled={busy !== ''} onClick={() => void update({ completed: true }, '已标记完成')}>
-                <Check size={14} /> 标记完成
-              </button>
-            )}
             {(data.task.kind === 'chapter' || data.task.kind === 'homework') && !data.task.completed && (
-              <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
+              <button className="btn btn-primary btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
                 <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 作答并保存' : '自动学习这一章'}
               </button>
             )}
             {data.task.kind === 'homework' && !data.task.completed && (
               <button className="btn btn-soft btn-sm" disabled={busy !== ''} onClick={() => void checkDraft()}>
                 <ClipboardCheck size={14} /> {busy === 'check' ? '加入中…' : '检查草稿'}
+              </button>
+            )}
+            {data.task.url || data.task.detail_url ? (
+              <a className={`btn ${data.task.completed ? 'btn-soft' : 'btn-ghost'} btn-sm`} href={data.task.url || data.task.detail_url} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} /> {data.task.completed ? '查看学习通记录' : '去学习通处理'}
+              </a>
+            ) : null}
+            {!data.task.completed && (
+              <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ completed: true }, '已标记完成')}>
+                <Check size={14} /> 标记完成
               </button>
             )}
             <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ pinned: !data.task.pinned }, data.task.pinned ? '已取消置顶' : '已置顶')}>

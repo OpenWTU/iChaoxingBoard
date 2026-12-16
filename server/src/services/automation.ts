@@ -795,6 +795,43 @@ async function submitHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: A
   }
 }
 
+/** UI 的“提交”按钮：同步使用当前草稿直接交卷，不排到后台队列，也不重新调用 AI。 */
+export async function submitHomeworkDirect(taskId: string): Promise<{ jobId: number; message: string }> {
+  const task = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', taskId);
+  if (!task) throw new ManualRequired('任务不存在');
+  if (task.kind !== 'homework') throw new ManualRequired('只有作业支持直接提交');
+  if (task.completed) throw new ManualRequired('这份作业已经提交或完成，无需重复提交');
+  const conflict = get<{ id: number }>("SELECT id FROM automation_jobs WHERE task_id = ? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", taskId);
+  if (conflict) throw new ManualRequired('该作业正在自动处理中，请等待当前任务结束后再提交');
+  const client = await getChaoxingClient();
+  const now = nowIso();
+  const inserted = run(
+    "INSERT INTO automation_jobs(task_id, kind, title, status, progress, message, log, created_at, started_at, attempts) VALUES (?, 'homework_submit', ?, 'running', 0, '直接提交中', '', ?, ?, 1)",
+    task.id, task.title, now, now,
+  );
+  const jobId = Number(inserted.lastInsertRowid);
+  const job = get<AutomationJob>('SELECT * FROM automation_jobs WHERE id = ?', jobId)!;
+  appendLog(jobId, '直接提交：使用当前草稿，不重新调用 AI');
+  try {
+    await submitHomeworkDraft(client, task, job);
+    const doneAt = nowIso();
+    run("UPDATE tasks SET completed = 1, completed_at = ?, completion_source = 'automation', active = 0 WHERE id = ?", doneAt, task.id);
+    run("UPDATE automation_jobs SET status = 'completed', progress = 100, message = ?, finished_at = ? WHERE id = ?", '已提交', doneAt, jobId);
+    run("UPDATE automation_jobs SET status = 'completed', message = ?, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND id <> ? AND status = 'awaiting_submit'", '已提交完成', doneAt, task.id, jobId);
+    appendLog(jobId, '任务完成');
+    notifyInApp('success', '作业已提交', task.title, task.id, 'automation');
+    if (getSettingBool('autoPlanEnabled', true)) { try { buildAutoPlan({ trigger: '作业提交后重排' }); } catch { /* ignore */ } }
+    return { jobId, message: '作业已提交' };
+  } catch (error) {
+    const manual = error instanceof ManualRequired;
+    const message = (error as Error).message.slice(0, 300);
+    run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', manual ? 'manual_required' : 'failed', message, nowIso(), jobId);
+    appendLog(jobId, `${manual ? '提交未完成' : '提交失败'}：${message}`);
+    notifyInApp(manual ? 'warning' : 'error', manual ? '提交需要处理' : '提交失败', `${task.title}：${message}`, task.id, 'automation');
+    throw error;
+  }
+}
+
 function parsedErrorMessage(html: string): string {
   const text = cleanText(html);
   return text.slice(0, 120);
@@ -949,6 +986,7 @@ async function drainQueue(): Promise<void> {
         const task = job.task_id ? get<TaskRow>('SELECT * FROM tasks WHERE id = ?', job.task_id) : undefined;
         if (task) {
           run("UPDATE tasks SET completed = 1, completed_at = ?, completion_source = 'automation', active = 0 WHERE id = ?", nowIso(), task.id);
+          run("UPDATE automation_jobs SET status = 'completed', message = ?, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND id <> ? AND status = 'awaiting_submit'", '已提交完成', nowIso(), task.id, job.id);
           notifyInApp('success', '自动学习已完成', task.title, task.id, 'automation');
         }
         run("UPDATE automation_jobs SET status = 'completed', progress = 100, message = ?, finished_at = ? WHERE id = ?", '已完成', nowIso(), job.id);
