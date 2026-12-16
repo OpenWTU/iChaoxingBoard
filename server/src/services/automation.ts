@@ -162,7 +162,7 @@ async function processLive(client: ChaoxingClient, course: CourseRow, job: Chapt
 
 interface ParsedQuestion {
   id: string; type: 'single' | 'multiple' | 'judgement' | 'completion' | 'shortanswer' | 'unknown';
-  title: string; options: string[]; images?: string[];
+  title: string; options: string[]; images?: string[]; draftAnswer?: string;
 }
 
 const IMAGE_BASE_URL = 'https://mooc1.chaoxing.com/mooc-ans/';
@@ -293,7 +293,7 @@ function messageText(data: any): string {
   return '';
 }
 
-export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient): Promise<Record<string, string>> {
+export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient, mode: 'answer' | 'review' = 'answer'): Promise<Record<string, string>> {
   const cfg = vault.get<AiConfig>('ai', {});
   if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('自动答题需要 AI，但尚未配置 AI 接口');
   const endpoint = cfg.endpoint.replace(/\/+$/, '');
@@ -331,6 +331,7 @@ export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient
       payloadQuestions.push({
         id: q.id, type: q.type, title: q.title || '（图片题）',
         options: q.options.length ? q.options : ['（选项以图片为准）'],
+        ...(mode === 'review' && q.draftAnswer !== undefined ? { draftAnswer: q.draftAnswer } : {}),
         ...(q.images?.length ? { imageIndexes, ...(failed ? { imageLoadFailed: failed } : {}) } : {}),
       });
     }
@@ -339,22 +340,43 @@ export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient
     const userContent: any = imageDataUrls.length
       ? [{ type: 'text', text: userText }, ...imageDataUrls.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } }))]
       : userText;
-    const payload = {
+    const basePayload = {
       model, temperature: 0.1,
       messages: [
-        { role: 'system', content: '你是学习通课程测验与作业助手。只输出 JSON 数组，不要 markdown。每个元素为 {"id":"题目id","answer":"答案"}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式后再作答；无法识别时 answer 返回空字符串，禁止猜测。' },
+        {
+          role: 'system',
+          content: mode === 'review'
+            ? '你是学习通课程测验与作业的草稿检查助手。请重新独立思考每道题，并核对 draftAnswer 是否正确：正确则保留原答案，错误则改为你认为正确的答案，草稿为空则给出答案。只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"最终答案"}]}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式后再作答；无法识别时 answer 返回空字符串，禁止猜测。'
+            : '你是学习通课程测验与作业助手。只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"答案"}]}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式后再作答；无法识别时 answer 返回空字符串，禁止猜测。',
+        },
         { role: 'user', content: userContent },
       ],
     };
-    const res = await fetch(`${endpoint}/chat/completions`, {
+    const callApi = (withJsonFormat: boolean) => fetch(`${endpoint}/chat/completions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify(payload), signal: AbortSignal.timeout(120_000),
+      body: JSON.stringify({ ...basePayload, ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}) }),
+      signal: AbortSignal.timeout(120_000),
     });
+    // DeepSeek/OpenAI 兼容接口的强制 JSON 模式；不支持的第三方接口回退到普通 JSON 提示。
+    let res = await callApi(true);
+    let errorDetail = '';
     if (!res.ok) {
-      let detail = '';
-      try { detail = (await res.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
-      if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}。请把 AI 模型换成支持图片输入的版本（如 deepseek-flash、gpt-4o、qwen-vl 等）`);
-      throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+      try { errorDetail = (await res.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
+      if (res.status === 400) {
+        const retry = await callApi(false);
+        if (retry.ok) {
+          res = retry;
+        } else {
+          let retryDetail = '';
+          try { retryDetail = (await retry.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
+          res = retry;
+          errorDetail = `${errorDetail}${retryDetail ? ` / 无 JSON 模式重试：${retryDetail}` : ''}`;
+        }
+      }
+    }
+    if (!res.ok) {
+      if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}。请把 AI 模型换成支持图片输入的版本（如 deepseek-flash、gpt-4o、qwen-vl 等）`);
+      throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}`);
     }
     const data: any = await res.json();
     const text = messageText(data).replace(/```json|```/gi, '').trim();
@@ -368,7 +390,11 @@ export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient
       else if (parsed.answers && typeof parsed.answers === 'object') parsed = Object.entries(parsed.answers).map(([id, answer]) => ({ id, answer }));
       else if (parsed.id && parsed.answer !== undefined) parsed = [parsed];
     }
-    if (!Array.isArray(parsed)) throw new ManualRequired('AI 返回的答案不是可解析的 JSON 数组');
+    if (!Array.isArray(parsed)) {
+      // 复查阶段某一道题格式异常时不影响其他题，保留该题草稿由用户核对。
+      if (mode === 'review') continue;
+      throw new ManualRequired(`AI 返回的答案不是可解析的 JSON 数组：${text.slice(0, 160).replace(/\s+/g, ' ')}`);
+    }
     for (const item of parsed) if (item?.id && item?.answer !== undefined) out[String(item.id)] = String(item.answer);
   }
   return out;
@@ -425,10 +451,11 @@ interface HomeworkQuestion {
   index: number;
   total: number;
   qid: string;
-  qtype: 'single' | 'multiple';
+  qtype: 'single' | 'multiple' | 'judgement';
   title: string;
   images: string[];
-  options: Array<{ letter: string; text: string }>;
+  savedAnswer: string;
+  options: Array<{ letter: string; text: string; value?: string }>;
   answerField: string;
   form: Record<string, string>;
   work: { courseId: string; classId: string; workId: string; workAnswerId: string; knowledgeid: string; enc: string };
@@ -447,6 +474,7 @@ export function parseHomeworkPage(html: string): HomeworkQuestion {
   let qtype: HomeworkQuestion['qtype'];
   if (qtypeCode === '0') qtype = 'single';
   else if (qtypeCode === '1') qtype = 'multiple';
+  else if (qtypeCode === '3') qtype = 'judgement';
   else throw new ManualRequired(`第 ${Number($('#index').first().attr('value') || 0) + 1} 题是暂不支持的题型（type=${qtypeCode || '未知'}），需要人工作答`);
   const qid = String($('#questionId').first().attr('value') || '');
   const index = Number($('#index').first().attr('value') || 0);
@@ -460,17 +488,27 @@ export function parseHomeworkPage(html: string): HomeworkQuestion {
   const options: HomeworkQuestion['options'] = [];
   $('.Answer').each((_, el) => {
     const n = $(el);
-    const marker = qtype === 'multiple' ? n.find('.dxcheck').first() : n.find('.choose').first();
-    const letter = String(marker.attr('orichoice') || '').toUpperCase();
-    if (!letter) return;
-    const text = cleanText(n.text()).replace(new RegExp(`^${letter}\\s*`), '').trim();
-    options.push({ letter, text });
+    if (qtype === 'judgement') {
+      const marker = n.find('.check').first();
+      const value = String(marker.attr('data') || '').toLowerCase();
+      if (value !== 'true' && value !== 'false') return;
+      const letter = String(marker.text() || '').trim().toUpperCase() || (value === 'true' ? 'A' : 'B');
+      const text = cleanText(n.text()).replace(new RegExp(`^${letter}\\s*`), '').trim();
+      options.push({ letter, text, value });
+    } else {
+      const marker = qtype === 'multiple' ? n.find('.dxcheck').first() : n.find('.choose').first();
+      const letter = String(marker.attr('orichoice') || '').toUpperCase();
+      if (!letter) return;
+      const text = cleanText(n.text()).replace(new RegExp(`^${letter}\\s*`), '').trim();
+      options.push({ letter, text });
+    }
     for (const imageUrl of extractImageUrls($, n)) images.push(imageUrl);
   });
   if (options.length < 2) throw new ManualRequired('未解析到作业选项');
   const title = rawTitle || (images.length ? `第 ${index + 1} 题（图片题）` : '');
   const answerField = String(formEl.find('.answerInput').first().attr('name') || formEl.find('.answerInput').first().attr('id') || '');
   if (!answerField) throw new ManualRequired('未找到当前题的答案字段');
+  const savedAnswer = String(formEl.find('.answerInput').first().attr('value') || '').trim();
   const form: Record<string, string> = {};
   formEl.find('input[name]').each((_, el) => {
     const name = $(el).attr('name') || '';
@@ -485,7 +523,7 @@ export function parseHomeworkPage(html: string): HomeworkQuestion {
     knowledgeid: String($('#knowledgeid').first().attr('value') || ''),
     enc: String($('#enc').first().attr('value') || ''),
   };
-  return { index, total, qid, qtype, title, images: [...new Set(images)].slice(0, 8), options, answerField, form, work };
+  return { index, total, qid, qtype, title, images: [...new Set(images)].slice(0, 8), savedAnswer, options, answerField, form, work };
 }
 
 function homeworkNextUrl(work: HomeworkQuestion['work'], index: number): string {
@@ -498,6 +536,12 @@ function homeworkNextUrl(work: HomeworkQuestion['work'], index: number): string 
 }
 
 export function normalizeObjectiveAnswer(answer: string, q: HomeworkQuestion): string {
+  if (q.qtype === 'judgement') {
+    const value = String(answer || '').trim().toLowerCase();
+    if (/^(true|对|正确|是|√|1|a)(?:[。.,，、\s]|$)/i.test(value)) return 'true';
+    if (/^(false|错|错误|否|×|0|b)(?:[。.,，、\s]|$)/i.test(value)) return 'false';
+    return '';
+  }
   const allowed = new Set(q.options.map((o) => o.letter));
   const letters = [...new Set(String(answer || '').toUpperCase().match(/[A-H]/g) || [])].filter((l) => allowed.has(l)).sort();
   if (q.qtype === 'single') return letters[0] || '';
@@ -537,15 +581,25 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`第 ${step + 1} 题解析失败`); }
     if (q.index !== step) throw new ManualRequired(`题目顺序异常：期望第 ${step + 1} 题，页面显示第 ${q.index + 1} 题`);
     appendLog(job.id, `第 ${step + 1}/${q.total} 题：${q.title.slice(0, 40)}`);
-    const answerMap = await askAi([{
-      id: 'current', type: q.qtype === 'multiple' ? 'multiple' : 'single', title: q.title,
-      options: q.options.map((o) => `${o.letter}、${o.text || '[图片选项]'}`),
-      ...(q.images.length ? { images: q.images } : {}),
-    }], client);
-    const answer = normalizeObjectiveAnswer(answerMap.current || '', q);
+    const savedNormalized = q.savedAnswer ? normalizeObjectiveAnswer(q.savedAnswer, q) : '';
+    const savedValid = q.qtype === 'judgement'
+      ? ['true', 'false'].includes(savedNormalized)
+      : q.qtype === 'multiple' ? savedNormalized.length >= 2 : savedNormalized.length === 1;
+    let answer = savedValid ? savedNormalized : '';
     const expectedMin = q.qtype === 'multiple' ? 2 : 1;
+    if (savedValid) {
+      appendLog(job.id, `第 ${step + 1} 题已有草稿答案，直接复用（不调用 AI）`);
+    } else {
+      const answerMap = await askAi([{
+        id: 'current', type: q.qtype, title: q.title,
+        options: q.options.map((o) => `${o.letter}、${o.text || '[图片选项]'}`),
+        ...(q.images.length ? { images: q.images } : {}),
+      }], client);
+      answer = normalizeObjectiveAnswer(answerMap.current || '', q);
+    }
     if (q.qtype === 'multiple' && answer.length < expectedMin) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
     if (q.qtype === 'single' && answer.length !== 1) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
+    if (q.qtype === 'judgement' && !['true', 'false'].includes(answer)) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配判断题选项`);
     const isLast = step === q.total - 1;
     const shouldSubmit = isLast && autoSubmit;
     const tempSave = shouldSubmit ? 'false' : 'true';
@@ -583,6 +637,162 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     page = await client.request(homeworkNextUrl(q.work, step + 1));
   }
   appendLog(job.id, '全部题目已提交');
+}
+
+/** 打开逐题作业的第一题；草稿已存在时学习通会回填 answerInput。 */
+async function openHomeworkStart(client: ChaoxingClient, task: TaskRow) {
+  const detailUrl = task.url || task.detail_url;
+  if (!detailUrl) throw new ManualRequired('作业缺少详情入口');
+  const detail = await client.request(detailUrl);
+  const rawPath = detail.text.match(/['"](\/work\/phone\/doHomeWork\?[^'"]+)['"]/)?.[1];
+  if (!rawPath) throw new ManualRequired('该任务不是逐题作业页（可能是分组任务或特殊作业），需要人工处理');
+  const startUrl = new URL(`https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`);
+  startUrl.searchParams.set('index', '0');
+  let page = await client.request(startUrl.toString());
+  let first: HomeworkQuestion;
+  try { first = parseHomeworkPage(page.text); }
+  catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`解析作业页失败：${(err as Error).message}`); }
+  if (first.index !== 0) {
+    page = await client.request(homeworkNextUrl(first.work, 0));
+    first = parseHomeworkPage(page.text);
+    if (first.index !== 0) throw new ManualRequired(`作业入口仍停在第 ${first.index + 1} 题，未能回到第 1 题`);
+  }
+  return { startUrl, page, first };
+}
+
+/**
+ * 检查已有草稿：先顺序读出每道题的草稿答案（不调用 AI），再让 AI 独立复查，
+ * 最后只把有变化的答案写回草稿，始终保持未提交状态。
+ */
+async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: AutomationJob): Promise<void> {
+  const { startUrl, page: openedPage, first } = await openHomeworkStart(client, task);
+  const savePage = async (pageUrl: string, q: HomeworkQuestion, answer: string) => {
+    const form = new URLSearchParams();
+    for (const [k, v] of Object.entries(q.form)) form.set(k, v);
+    form.set(q.answerField, answer);
+    form.set('tempSave', 'true');
+    const res = await client.request('https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doNormalHomeWorkSubmit?tempSave=true', {
+      method: 'POST', body: form,
+      headers: {
+        Referer: pageUrl, Origin: 'https://mooc1-api.chaoxing.com',
+        'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+    });
+    let json: any = {};
+    try { json = JSON.parse(res.text); } catch { /* handled below */ }
+    if (!json.status) throw new ManualRequired(`保存草稿失败：${String(json.msg || parsedErrorMessage(res.text)).slice(0, 160)}`);
+    return json;
+  };
+
+  appendLog(job.id, '开始读取已有草稿（不重新调用 AI 作答）');
+  const questions: HomeworkQuestion[] = [];
+  let page = openedPage;
+  let q = first;
+  for (let step = 0; step < first.total; step++) {
+    if (q.index !== step) throw new ManualRequired(`读取草稿顺序异常：期望第 ${step + 1} 题，页面显示第 ${q.index + 1} 题`);
+    questions.push({ ...q });
+    const saved = q.savedAnswer ? normalizeObjectiveAnswer(q.savedAnswer, q) : '';
+    const json = await savePage(page.finalUrl, q, saved || q.savedAnswer || '');
+    jobProgress(job.id, 10 + Math.round(((step + 1) / first.total) * 25));
+    if (step < first.total - 1) {
+      q.work.workAnswerId = String(json.answerId || q.work.workAnswerId || '');
+      if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法读取后续草稿');
+      await sleep(650);
+      page = await client.request(homeworkNextUrl(q.work, step + 1));
+      q = parseHomeworkPage(page.text);
+    }
+  }
+  appendLog(job.id, `已读取 ${questions.length} 题草稿，正在逐题复查`);
+  jobProgress(job.id, 40);
+  const reviewed = await askAi(questions.map((item) => ({
+    id: item.qid, type: item.qtype, title: item.title,
+    options: item.options.map((o) => `${o.letter}、${o.text || '[图片选项]'}`),
+    ...(item.images.length ? { images: item.images } : {}),
+    draftAnswer: item.savedAnswer,
+  })), client, 'review');
+
+  const corrected = new Map<string, string>();
+  let changed = 0, kept = 0, uncertain = 0, blank = 0;
+  for (const item of questions) {
+    const draft = item.savedAnswer ? normalizeObjectiveAnswer(item.savedAnswer, item) : '';
+    const proposal = reviewed[item.qid] !== undefined ? normalizeObjectiveAnswer(reviewed[item.qid], item) : '';
+    let finalAnswer = draft;
+    if (proposal && proposal !== draft) {
+      finalAnswer = proposal; changed++;
+      appendLog(job.id, `第 ${item.index + 1} 题：草稿 ${draft || '空'} → 修正为 ${proposal}`);
+    } else if (proposal) {
+      kept++;
+      appendLog(job.id, `第 ${item.index + 1} 题：复查通过，保留草稿 ${draft || proposal}`);
+    } else {
+      uncertain++;
+      appendLog(job.id, `第 ${item.index + 1} 题：AI 未能给出答案，保留草稿 ${draft || '（空）'}`);
+    }
+    if (!finalAnswer) blank++;
+    corrected.set(item.qid, finalAnswer);
+  }
+
+  appendLog(job.id, `复查完成：修正 ${changed} 题，保留 ${kept} 题，无法判断 ${uncertain} 题；正在写回草稿`);
+  // 必须重新走一次作业详情入口，学习通会重置到第 1 题；直接复用旧 URL 可能仍停在最后一题。
+  const reopened = await openHomeworkStart(client, task);
+  let writePage = reopened.page;
+  let wq = reopened.first;
+  for (let step = 0; step < first.total; step++) {
+    if (wq.index !== step) throw new ManualRequired(`写回草稿顺序异常：期望第 ${step + 1} 题，页面显示第 ${wq.index + 1} 题`);
+    const answer = corrected.get(wq.qid) || '';
+    const json = await savePage(writePage.finalUrl, wq, answer);
+    jobProgress(job.id, 55 + Math.round(((step + 1) / first.total) * 40));
+    if (step < first.total - 1) {
+      wq.work.workAnswerId = String(json.answerId || wq.work.workAnswerId || '');
+      if (!wq.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法写回后续草稿');
+      await sleep(650);
+      writePage = await client.request(homeworkNextUrl(wq.work, step + 1));
+      wq = parseHomeworkPage(writePage.text);
+    } else {
+      appendLog(job.id, `第 ${wq.total} 题草稿已保存（未提交）`);
+    }
+  }
+  throw new AwaitingSubmit(`草稿检查完成：共 ${first.total} 题，修正 ${changed} 题，保留 ${kept} 题，无法判断 ${uncertain} 题${blank ? `，仍有 ${blank} 题空白` : ''}；答案已写回草稿，尚未提交，请打开学习通核对后手动提交`);
+}
+
+/** 用户点击“提交”后，把逐题草稿走完并执行最后一次正式提交（不重新调用 AI）。 */
+async function submitHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: AutomationJob): Promise<void> {
+  const { page: openedPage, first } = await openHomeworkStart(client, task);
+  appendLog(job.id, `准备提交已有草稿：共 ${first.total} 题`);
+  let page = openedPage;
+  let q = first;
+  for (let step = 0; step < first.total; step++) {
+    if (q.index !== step) throw new ManualRequired(`提交草稿顺序异常：期望第 ${step + 1} 题，页面显示第 ${q.index + 1} 题`);
+    const saved = q.savedAnswer ? normalizeObjectiveAnswer(q.savedAnswer, q) : '';
+    const valid = q.qtype === 'judgement'
+      ? ['true', 'false'].includes(saved)
+      : q.qtype === 'multiple' ? saved.length >= 2 : saved.length === 1;
+    if (!valid) throw new ManualRequired(`第 ${step + 1} 题草稿答案为空或无法识别，已停止提交；请先检查草稿`);
+    const isLast = step === first.total - 1;
+    const form = new URLSearchParams();
+    for (const [k, v] of Object.entries(q.form)) form.set(k, v);
+    form.set(q.answerField, saved);
+    form.set('tempSave', isLast ? 'false' : 'true');
+    const res = await client.request(`https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doNormalHomeWorkSubmit?tempSave=${isLast ? 'false' : 'true'}`, {
+      method: 'POST', body: form,
+      headers: {
+        Referer: page.finalUrl, Origin: 'https://mooc1-api.chaoxing.com',
+        'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+    });
+    let json: any = {};
+    try { json = JSON.parse(res.text); } catch { /* handled below */ }
+    if (!json.status) throw new ManualRequired(`第 ${step + 1} 题提交失败：${String(json.msg || parsedErrorMessage(res.text)).slice(0, 160)}`);
+    jobProgress(job.id, 5 + Math.round(((step + 1) / first.total) * 90));
+    if (!isLast) {
+      q.work.workAnswerId = String(json.answerId || q.work.workAnswerId || '');
+      if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法继续提交');
+      await sleep(650);
+      page = await client.request(homeworkNextUrl(q.work, step + 1));
+      q = parseHomeworkPage(page.text);
+    } else {
+      appendLog(job.id, `作业已正式提交（${first.total} 题）`);
+    }
+  }
 }
 
 function parsedErrorMessage(html: string): string {
@@ -705,6 +915,14 @@ async function processJob(job: AutomationJob, client: ChaoxingClient): Promise<v
   if (!task) throw new ManualRequired('任务不存在');
   if (job.kind === 'chapter' || task.kind === 'chapter') {
     await runChapterJob(job, client);
+    return;
+  }
+  if (job.kind === 'homework_check') {
+    await checkHomeworkDraft(client, task, job);
+    return;
+  }
+  if (job.kind === 'homework_submit') {
+    await submitHomeworkDraft(client, task, job);
     return;
   }
   if (job.kind === 'homework' || task.kind === 'homework') {

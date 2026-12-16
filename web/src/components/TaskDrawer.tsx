@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  CalendarClock, Check, Cpu, ExternalLink, LoaderCircle, Pin, X, EyeOff,
+  CalendarClock, Check, ClipboardCheck, Cpu, ExternalLink, LoaderCircle, Pin, X, EyeOff,
 } from 'lucide-react';
 import type { AutomationJob, Task, TimeBlock } from '../types';
 import { get, patch, post } from '../api';
@@ -32,6 +32,13 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
   const enqueue = async () => {
     setBusy('auto');
     try { await post('/automation/enqueue', { taskId }); toast('已加入自动化队列', 'success'); load(); bump(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const checkDraft = async () => {
+    setBusy('check');
+    try { await post('/automation/enqueue', { taskId, action: 'check' }); toast('草稿检查已加入队列', 'success'); load(); bump(); }
     catch (e) { toast((e as Error).message, 'error'); }
     finally { setBusy(''); }
   };
@@ -119,6 +126,11 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
             {(data.task.kind === 'chapter' || data.task.kind === 'homework') && !data.task.completed && (
               <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
                 <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 作答并保存' : '自动学习这一章'}
+              </button>
+            )}
+            {data.task.kind === 'homework' && !data.task.completed && (
+              <button className="btn btn-soft btn-sm" disabled={busy !== ''} onClick={() => void checkDraft()}>
+                <ClipboardCheck size={14} /> {busy === 'check' ? '加入中…' : '检查草稿'}
               </button>
             )}
             <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ pinned: !data.task.pinned }, data.task.pinned ? '已取消置顶' : '已置顶')}>

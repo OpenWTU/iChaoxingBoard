@@ -397,7 +397,11 @@ api.post('/automation/enqueue', (req, res) => {
   const taskId = String(req.body?.taskId || '');
   const task = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', taskId);
   if (!task) return res.status(404).json({ error: '任务不存在' });
-  const id = enqueueTask(task.id, task.kind, task.title);
+  const action = String(req.body?.action || '');
+  if (action === 'check' && task.kind !== 'homework') return res.status(400).json({ error: '只有作业支持检查草稿' });
+  if (action === 'submit' && task.kind !== 'homework') return res.status(400).json({ error: '只有作业支持从草稿提交' });
+  const kind = action === 'check' ? 'homework_check' : action === 'submit' ? 'homework_submit' : task.kind;
+  const id = enqueueTask(task.id, kind, task.title);
   res.status(202).json({ jobId: id });
 });
 

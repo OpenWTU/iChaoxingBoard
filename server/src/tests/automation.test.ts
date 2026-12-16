@@ -127,3 +127,23 @@ test('独立作业：收集题干与选项图片并跳过尺寸过小的图标',
   ]);
   assert.equal(q.title, '看下图回答：');
 });
+
+test('独立作业：解析判断题并规范化 AI 返回的真假答案', () => {
+  const html = `<form id="submitTest">
+    <input id="questionId" value="q-judge" /><input id="index" value="16" /><input id="questionDataType" value="3" />
+    <input id="courseId" value="c1" /><input id="classId" value="cl1" /><input id="workRelationId" value="w1" />
+    <input id="workRelationAnswerId" value="a1" /><input id="knowledgeid" value="k1" /><input id="enc" value="e1" />
+    <span class="spancard"><b>17/19</b></span>
+    <div class="timuStyle">判断下列结论是否正确。<img src="//p.ananas.chaoxing.com/star3/origin/judge.png" /></div>
+    <div class="clearfix Answer"><span data="true" class="check fl" aria-label="A.对">A</span><p>对</p></div>
+    <div class="clearfix Answer"><span data="false" class="check fl" aria-label="B.错">B</span><p>错</p></div>
+    <input class="answerInput" id="answerq-judge" name="answerq-judge" value="" />
+  </form>`;
+  const q = parseHomeworkPage(html);
+  assert.equal(q.qtype, 'judgement');
+  assert.deepEqual(q.options.map((o) => [o.letter, o.value]), [['A', 'true'], ['B', 'false']]);
+  assert.equal(q.images.length, 1);
+  assert.equal(normalizeObjectiveAnswer('正确', q), 'true');
+  assert.equal(normalizeObjectiveAnswer('B', q), 'false');
+  assert.equal(normalizeObjectiveAnswer('A、对', q), 'true');
+});

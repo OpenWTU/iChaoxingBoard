@@ -1,4 +1,4 @@
-import { Check, Cpu, ExternalLink, Pin, MoreHorizontal } from 'lucide-react';
+import { Check, ClipboardCheck, Cpu, ExternalLink, Pin, MoreHorizontal } from 'lucide-react';
 import type { Task } from '../types';
 import { useApp } from '../context';
 import { patch } from '../api';
@@ -29,6 +29,17 @@ export default function TaskRow({ task, onOpen }: Props) {
     } catch (err) { toast((err as Error).message, 'error'); }
   };
   const hasLink = Boolean(task.url || task.detail_url);
+  const checkDraft = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const res = await fetch('/api/automation/enqueue', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: task.id, action: 'check' }),
+      });
+      if (!res.ok) throw new Error('检查入队失败');
+      toast('草稿检查已加入队列', 'success'); bump();
+    } catch { toast('加入检查队列失败', 'error'); }
+  };
   return (
     <div className={cx('task-row', completed && 'done')}>
       <button className={cx('check-circle', completed && 'checked')} onClick={toggle} aria-label={completed ? '恢复为未完成' : '标记完成'}>
@@ -62,6 +73,11 @@ export default function TaskRow({ task, onOpen }: Props) {
               try { await fetch('/api/automation/enqueue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: task.id }) }); toast('已加入自动化队列', 'success'); bump(); }
               catch { toast('加入队列失败', 'error'); }
             }}><Cpu size={14} /></button>
+          )}
+          {task.kind === 'homework' && !completed && (
+            <button className="mini-icon-btn hide-mobile" title="检查草稿答案" onClick={checkDraft}>
+              <ClipboardCheck size={14} />
+            </button>
           )}
           {hasLink && (
             <a className="mini-icon-btn hide-mobile" href={task.url || task.detail_url} target="_blank" rel="noreferrer" title="打开学习通原页面" onClick={(e) => e.stopPropagation()}>
