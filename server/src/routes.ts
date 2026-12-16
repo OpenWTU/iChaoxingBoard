@@ -432,7 +432,7 @@ api.get('/settings', (_req, res) => {
   const ai = vault.get<any>('ai', {});
   const ns = getNotificationSettings();
   res.json({
-    ai: { enabled: Boolean(ai.enabled), endpoint: ai.endpoint || '', model: ai.model || '', hasApiKey: Boolean(ai.apiKey) },
+    ai: { enabled: Boolean(ai.enabled), endpoint: ai.endpoint || '', model: ai.model || '', autoSubmit: Boolean(ai.autoSubmit), hasApiKey: Boolean(ai.apiKey) },
     notifications: {
       desktop: ns.desktop, hasServerChanKey: Boolean(ns.serverChanKey), hasWecomWebhook: Boolean(ns.wecomWebhook),
       hasQmsgKey: Boolean(ns.qmsgKey), qmsgType: ns.qmsgType, hasWebhook: Boolean(ns.webhook),
@@ -458,10 +458,11 @@ api.patch('/settings/ai', (req, res) => {
   if ('enabled' in body) next.enabled = Boolean(body.enabled);
   if ('endpoint' in body) next.endpoint = String(body.endpoint || '').trim();
   if ('model' in body) next.model = String(body.model || '').trim();
+  if ('autoSubmit' in body) next.autoSubmit = Boolean(body.autoSubmit);
   if ('apiKey' in body && String(body.apiKey || '').trim()) next.apiKey = String(body.apiKey).trim();
   if (body.clearApiKey) delete next.apiKey;
   vault.set('ai', next);
-  res.json({ ok: true, ai: { enabled: Boolean(next.enabled), endpoint: next.endpoint || '', model: next.model || '', hasApiKey: Boolean(next.apiKey) } });
+  res.json({ ok: true, ai: { enabled: Boolean(next.enabled), endpoint: next.endpoint || '', model: next.model || '', autoSubmit: Boolean(next.autoSubmit), hasApiKey: Boolean(next.apiKey) } });
 });
 
 api.patch('/settings/notifications', (req, res) => {

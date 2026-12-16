@@ -112,7 +112,7 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
             )}
             {(data.task.kind === 'chapter' || data.task.kind === 'homework') && !data.task.completed && (
               <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
-                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 自动完成' : '自动学习这一章'}
+                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 作答并保存' : '自动学习这一章'}
               </button>
             )}
             <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ pinned: !data.task.pinned }, data.task.pinned ? '已取消置顶' : '已置顶')}>

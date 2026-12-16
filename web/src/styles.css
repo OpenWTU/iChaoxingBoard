@@ -456,7 +456,7 @@ a { color: inherit; text-decoration: none; }
 .check-line input { accent-color: var(--blue); width: 15px; height: 15px; }
 
 /* ------------------------------- automation ----------------------------- */
-.auto-status-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 20px; }
+.auto-status-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 20px; }
 .auto-status { padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper-2); }
 .auto-status b { display: block; font-family: var(--font-mono); font-size: 25px; line-height: 1.15; }
 .auto-status span { color: var(--muted); font-size: 11px; }

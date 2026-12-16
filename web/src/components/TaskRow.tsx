@@ -54,7 +54,7 @@ export default function TaskRow({ task, onOpen }: Props) {
         )}
         <div className="row-actions">
           {(task.kind === 'chapter' || task.kind === 'homework') && !completed && (
-            <button className="mini-icon-btn hide-mobile" title={task.kind === 'homework' ? 'AI 自动完成这份作业' : '自动学习这一章'} onClick={async (e) => {
+            <button className="mini-icon-btn hide-mobile" title={task.kind === 'homework' ? 'AI 作答并保存（不自动提交）' : '自动处理这一章（测验只保存草稿）'} onClick={async (e) => {
               e.stopPropagation();
               try { await fetch('/api/automation/enqueue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: task.id }) }); toast('已加入自动化队列', 'success'); bump(); }
               catch { toast('加入队列失败', 'error'); }

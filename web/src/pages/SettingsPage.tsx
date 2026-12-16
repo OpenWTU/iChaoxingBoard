@@ -37,7 +37,7 @@ export default function SettingsPage() {
   // general form
   const [general, setGeneral] = useState({ autoSyncEnabled: true, autoPlanEnabled: true, syncNotices: true, syncIntervalMinutes: 30, reminderOffsets: [4320, 1440, 180, 60] as number[] });
   // ai form
-  const [ai, setAi] = useState({ enabled: false, endpoint: '', model: '', apiKey: '' });
+  const [ai, setAi] = useState({ enabled: false, endpoint: '', model: '', apiKey: '', autoSubmit: false });
   // notify form
   const [notify, setNotify] = useState<any>({
     desktop: true, quietStart: '', quietEnd: '', wecomWebhook: '', serverChanKey: '', qmsgKey: '', qmsgType: 'send', webhook: '',
@@ -51,7 +51,7 @@ export default function SettingsPage() {
       const [s, p] = await Promise.all([get<SettingsData>('/settings'), get<PlannerResponse>('/planner')]);
       setSettings(s); setPlanner(p.settings);
       setGeneral(s.general);
-      setAi({ enabled: s.ai.enabled, endpoint: s.ai.endpoint, model: s.ai.model, apiKey: '' });
+      setAi({ enabled: s.ai.enabled, endpoint: s.ai.endpoint, model: s.ai.model, apiKey: '', autoSubmit: Boolean(s.ai.autoSubmit) });
       setNotify((prev: any) => ({
         ...prev, desktop: s.notifications.desktop, quietStart: s.notifications.quietStart, quietEnd: s.notifications.quietEnd,
         qmsgType: s.notifications.qmsgType, hasWecomWebhook: s.notifications.hasWecomWebhook,
@@ -87,7 +87,7 @@ export default function SettingsPage() {
   const saveAi = async () => {
     setSaving('ai');
     try {
-      await patch('/settings/ai', { enabled: ai.enabled, endpoint: ai.endpoint, model: ai.model, ...(ai.apiKey ? { apiKey: ai.apiKey } : {}) });
+      await patch('/settings/ai', { enabled: ai.enabled, endpoint: ai.endpoint, model: ai.model, autoSubmit: ai.autoSubmit, ...(ai.apiKey ? { apiKey: ai.apiKey } : {}) });
       setAi((v) => ({ ...v, apiKey: '' }));
       toast('AI 答题设置已保存', 'success'); bump(); await load();
     } catch (e) { toast((e as Error).message, 'error'); } finally { setSaving(''); }
@@ -244,15 +244,17 @@ export default function SettingsPage() {
           {tab === 'ai' && (
             <div className="settings-panel">
               <h2>AI 答题</h2>
-              <p>章节测验和独立逐题作业会交给 OpenAI 兼容接口作答；题干或选项含图片时会自动下载并作为图片附件发送，因此需要模型支持视觉输入。</p>
+              <p>章节测验和独立逐题作业会交给 OpenAI 兼容接口作答；题干或选项含图片时会自动下载并作为图片附件发送，因此需要模型支持视觉输入。默认只保存答案草稿，不替你正式提交。</p>
               <div className="settings-section">
                 <label className="check-line"><input type="checkbox" checked={ai.enabled} onChange={(e) => setAi({ ...ai, enabled: e.target.checked })} /> 启用 AI 自动答题</label>
+                <label className="check-line"><input type="checkbox" checked={ai.autoSubmit} onChange={(e) => setAi({ ...ai, autoSubmit: e.target.checked })} /> 允许 AI 自动提交（默认关闭）</label>
+                <div className="hint" style={{ marginTop: -6, marginBottom: 4 }}>关闭时：章节测验与独立作业只保存草稿，最后一步留给你在学习通核对并手动提交。开启后才会自动提交试卷/作业。</div>
                 <div className="field"><label htmlFor="ai-endpoint">接口地址</label><input id="ai-endpoint" className="input" value={ai.endpoint} onChange={(e) => setAi({ ...ai, endpoint: e.target.value })} placeholder="https://api.deepseek.com/v1" /><span className="hint">填到 /v1 为止，后端会自动拼接 /chat/completions。也可以使用任何兼容 OpenAI 的本地模型。</span></div>
                 <div className="field"><label htmlFor="ai-model">模型名称</label><input id="ai-model" className="input" value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })} placeholder="deepseek-flash" /><span className="hint">图片题需要使用支持视觉的模型，如 deepseek-flash、gpt-4o、qwen-vl 等；若模型只支持文本，图片题会停在“需要人工”。</span></div>
                 <div className="field"><label htmlFor="ai-key">API Key</label><input id="ai-key" className="input" type="password" value={ai.apiKey} onChange={(e) => setAi({ ...ai, apiKey: e.target.value })} placeholder={settings.ai.hasApiKey ? '已保存，留空保持不变' : 'sk-...'} autoComplete="off" /><span className="hint">Key 与账号凭据一起放在本机 AES-256-GCM 加密保险库中，不会返回到前端。</span></div>
                 <div><button className="btn btn-primary btn-sm" onClick={() => void saveAi()} disabled={saving === 'ai'}><Save size={14} /> {saving === 'ai' ? '保存中…' : '保存 AI 设置'}</button></div>
               </div>
-              <div className="info-banner" style={{ marginBottom: 0 }}><span>未配置 AI 时，阅读、文档、视频仍可自动处理；章节测验与独立逐题作业会标记为“需要人工”。图片题最多收集题干/选项中的 8 张图片，单张超过 4MB 或下载失败会停止并交由人工查看。</span></div>
+              <div className="info-banner" style={{ marginBottom: 0 }}><span>未配置 AI 时，阅读、文档、视频仍可自动处理；章节测验与独立逐题作业会标记为“需要人工”。图片题最多收集题干/选项中的 8 张图片，单张超过 4MB 或下载失败会停止并交由人工查看。默认保存草稿后队列状态为“待手动提交”，不会标记任务完成。</span></div>
             </div>
           )}
 

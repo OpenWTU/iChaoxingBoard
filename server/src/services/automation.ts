@@ -18,7 +18,11 @@ class ManualRequired extends Error {
   constructor(message: string) { super(message); this.name = 'ManualRequired'; }
 }
 
-interface AiConfig { enabled?: boolean; endpoint?: string; apiKey?: string; model?: string }
+class AwaitingSubmit extends Error {
+  constructor(message: string) { super(message); this.name = 'AwaitingSubmit'; }
+}
+
+interface AiConfig { enabled?: boolean; endpoint?: string; apiKey?: string; model?: string; autoSubmit?: boolean }
 
 export interface AutomationJob {
   id: number; task_id: string | null; kind: string; title: string; status: string;
@@ -377,6 +381,7 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
   });
   const pageRes = await client.request(`https://mooc1.chaoxing.com/mooc-ans/api/work?${params.toString()}`, { headers: { Referer: 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy' } });
   if (/教师未创建完成该测验/.test(pageRes.text)) throw new ManualRequired('教师尚未创建完成该测验');
+  const autoSubmit = Boolean(vault.get<AiConfig>('ai', {}).autoSubmit);
   try {
     const parsed = parseQuizQuestions(pageRes.text);
     if (parsed.questions.length === 0) throw new ManualRequired('未解析到题目');
@@ -390,7 +395,8 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
       }
       submit[`answer${q.id}`] = ans.trim();
     }
-    submit.pyFlag = '';
+    // 学习通 addStudentWorkNew：pyFlag="1" 保存草稿，pyFlag="" 正式提交。
+    submit.pyFlag = autoSubmit ? '' : '1';
     const res = await client.request('https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew', {
       method: 'POST', body: new URLSearchParams(submit),
       headers: { Referer: pageRes.finalUrl, 'X-Requested-With': 'XMLHttpRequest', Origin: 'https://mooc1.chaoxing.com' },
@@ -400,11 +406,15 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
     if (!json.status) {
       const msg = String(json.msg || '').slice(0, 120);
       if (/已过期/.test(msg)) throw new ManualRequired('测验已过期，跳过');
-      throw new ManualRequired(`测验提交未确认：${msg || '返回格式异常'}`);
+      throw new ManualRequired(`测验保存未确认：${msg || '返回格式异常'}`);
+    }
+    if (!autoSubmit) {
+      appendLog(jobId, '章节测验答案已保存为草稿（未提交）');
+      throw new AwaitingSubmit('章节测验答案已全部保存为草稿，尚未提交；请打开学习通核对后手动提交');
     }
     appendLog(jobId, '章节测验已提交');
   } catch (error) {
-    if (error instanceof ManualRequired) throw error;
+    if (error instanceof ManualRequired || error instanceof AwaitingSubmit) throw error;
     throw new ManualRequired(`章节测验处理失败：${(error as Error).message}`);
   }
 }
@@ -517,7 +527,8 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`重新打开第 1 题失败：${(err as Error).message}`); }
     if (first.index !== 0) throw new ManualRequired(`作业入口仍停在第 ${first.index + 1} 题，未能回到第 1 题，需要人工从第 1 题开始`);
   }
-  appendLog(job.id, `共 ${first.total} 题，开始逐题 AI 作答`);
+  const autoSubmit = Boolean(vault.get<AiConfig>('ai', {}).autoSubmit);
+  appendLog(job.id, `共 ${first.total} 题，开始逐题 AI 作答（${autoSubmit ? '最后一题自动提交' : '全部只保存草稿，不提交'}）`);
   for (let step = 0; step < first.total; step++) {
     let q: HomeworkQuestion;
     try { q = parseHomeworkPage(page.text); }
@@ -534,11 +545,13 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     if (q.qtype === 'multiple' && answer.length < expectedMin) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
     if (q.qtype === 'single' && answer.length !== 1) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
     const isLast = step === q.total - 1;
+    const shouldSubmit = isLast && autoSubmit;
+    const tempSave = shouldSubmit ? 'false' : 'true';
     const form = new URLSearchParams();
     for (const [k, v] of Object.entries(q.form)) form.set(k, v);
     form.set(q.answerField, answer);
-    form.set('tempSave', isLast ? 'false' : 'true');
-    const submitUrl = `https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doNormalHomeWorkSubmit?tempSave=${isLast ? 'false' : 'true'}`;
+    form.set('tempSave', tempSave);
+    const submitUrl = `https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doNormalHomeWorkSubmit?tempSave=${tempSave}`;
     const submitted = await client.request(submitUrl, {
       method: 'POST', body: form,
       headers: {
@@ -555,15 +568,19 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     }
     jobProgress(job.id, 5 + Math.round(((step + 1) / q.total) * 85));
     if (isLast) {
-      appendLog(job.id, `第 ${q.total} 题答案已提交`);
-      break;
+      if (shouldSubmit) {
+        appendLog(job.id, `第 ${q.total} 题答案已提交`);
+        break;
+      }
+      appendLog(job.id, `第 ${q.total} 题答案已保存（草稿，未提交）`);
+      throw new AwaitingSubmit(`全部 ${q.total} 题答案已保存为草稿，尚未提交；请打开学习通核对后手动提交`);
     }
     q.work.workAnswerId = String(json.answerId || q.work.workAnswerId || '');
     if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法继续下一题');
     await sleep(650);
     page = await client.request(homeworkNextUrl(q.work, step + 1));
   }
-  appendLog(job.id, '全部题目已提交，等待学习通回查结果');
+  appendLog(job.id, '全部题目已提交');
 }
 
 function parsedErrorMessage(html: string): string {
@@ -600,6 +617,8 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
   appendLog(job.id, `发现 ${jobs.length} 个待处理任务点`);
   let processed = 0;
   const blockers: string[] = [];
+  let awaitingCount = 0;
+  let manualCount = 0;
   for (const chapterJob of jobs) {
     const label = `${chapterJob.type} · ${chapterJob.name}`;
     appendLog(job.id, `开始处理 ${label}`);
@@ -621,8 +640,16 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
       jobProgress(job.id, 15 + Math.round((processed / jobs.length) * 75));
     } catch (error) {
       if (error instanceof ManualRequired) {
+        manualCount++;
         blockers.push(`${label}（${error.message}）`);
         appendLog(job.id, `转人工：${label} — ${error.message}`);
+        processed++;
+        continue;
+      }
+      if (error instanceof AwaitingSubmit) {
+        awaitingCount++;
+        blockers.push(`${label}（${error.message}）`);
+        appendLog(job.id, `等待手动提交：${label} — ${error.message}`);
         processed++;
         continue;
       }
@@ -637,6 +664,9 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
     return;
   }
   if (blockers.length > 0) {
+    if (awaitingCount > 0 && manualCount === 0) {
+      throw new AwaitingSubmit(`答案已保存为草稿，等待手动提交：${blockers.join('；').slice(0, 240)}`);
+    }
     throw new ManualRequired(`已处理其余任务点；仍需人工：${blockers.join('；').slice(0, 240)}`);
   }
   if (point && !point.completed) throw new ManualRequired('任务点已执行，但学习通尚未标记为完成，请稍后刷新或手动检查');
@@ -680,12 +710,17 @@ async function drainQueue(): Promise<void> {
         logActivity('automation', `自动处理完成：${job.title}`, { jobId: job.id });
         if (getSettingBool('autoPlanEnabled', true)) { try { buildAutoPlan({ trigger: '任务完成后重排' }); } catch { /* ignore */ } }
       } catch (error) {
+        const awaiting = error instanceof AwaitingSubmit;
         const manual = error instanceof ManualRequired;
-        const status = manual ? 'manual_required' : 'failed';
+        const status = awaiting ? 'awaiting_submit' : manual ? 'manual_required' : 'failed';
         const message = (error as Error).message.slice(0, 300);
         run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', status, message, nowIso(), job.id);
-        appendLog(job.id, `${manual ? '转人工处理' : '执行失败'}：${message}`);
-        notifyInApp(manual ? 'warning' : 'error', manual ? '需要手动处理' : '自动处理失败', `${job.title}：${message}`, job.task_id, 'automation');
+        appendLog(job.id, `${awaiting ? '等待手动提交' : manual ? '转人工处理' : '执行失败'}：${message}`);
+        notifyInApp(
+          awaiting ? 'info' : manual ? 'warning' : 'error',
+          awaiting ? '答案已保存，等待你手动提交' : manual ? '需要手动处理' : '自动处理失败',
+          `${job.title}：${message}`, job.task_id, 'automation',
+        );
       }
     }
   } finally {

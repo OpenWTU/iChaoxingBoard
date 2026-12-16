@@ -13,6 +13,7 @@ const STATUS_META: Record<string, { label: string; color: string; icon: typeof C
   queued: { label: '排队中', color: 'var(--muted)', icon: CircleDashed },
   running: { label: '执行中', color: 'var(--blue)', icon: LoaderCircle },
   completed: { label: '已完成', color: 'var(--green)', icon: CircleCheck },
+  awaiting_submit: { label: '待手动提交', color: 'var(--blue)', icon: CircleCheck },
   manual_required: { label: '需要人工', color: 'var(--orange)', icon: TriangleAlert },
   failed: { label: '失败', color: 'var(--orange)', icon: CircleX },
   cancelled: { label: '已取消', color: 'var(--muted)', icon: CircleX },
@@ -39,16 +40,16 @@ export default function AutomationPage() {
   }, [load]);
 
   const stats = useMemo(() => {
-    const counts: Record<string, number> = { queued: 0, running: 0, completed: 0, manual_required: 0, failed: 0, cancelled: 0 };
+    const counts: Record<string, number> = { queued: 0, running: 0, completed: 0, awaiting_submit: 0, manual_required: 0, failed: 0, cancelled: 0 };
     for (const j of jobs) counts[j.status] = (counts[j.status] || 0) + 1;
     return counts;
   }, [jobs]);
 
-  const active = jobs.filter((j) => ['running', 'queued', 'failed', 'manual_required', 'cancelled'].includes(j.status));
+  const active = jobs.filter((j) => ['running', 'queued', 'failed', 'manual_required', 'awaiting_submit', 'cancelled'].includes(j.status));
   const finished = jobs.filter((j) => j.status === 'completed').slice(0, 35);
 
   const enqueueAll = async () => {
-    if (!window.confirm('将所有未完成的章节任务加入自动化队列？章节内的视频、文档、阅读、章节测验会依次处理；直播和需要手机验证的考试会转人工。')) return;
+    if (!window.confirm('将所有未完成的章节任务加入自动化队列？章节内的视频、文档、阅读、章节测验会依次处理；章节测验默认只保存草稿，需要你手动提交。')) return;
     setBusy('all');
     try {
       const res = await post<{ queued: number }>('/automation/enqueue', { allChapters: true });
@@ -80,7 +81,7 @@ export default function AutomationPage() {
       <div className="page-head">
         <div>
           <h1>自动化流水线</h1>
-          <p>章节任务点、阅读、文档、视频与章节测验可以交给后台；答题需要先配置 AI 接口。遇到验证码、手机端限制或人脸验证时会停下来提醒你接管。</p>
+          <p>章节任务点、阅读、文档、视频与章节测验可以交给后台；答题需要先配置 AI 接口。默认所有 AI 作答只保存草稿、不自动交卷，由你核对后手动提交；遇到验证码等限制会停下来提醒接管。</p>
         </div>
         <div className="page-head-actions">
           <Link className="btn" to="/settings?tab=ai"><Sparkles size={15} /> AI 答题设置</Link>
@@ -92,13 +93,14 @@ export default function AutomationPage() {
 
       <div className="info-banner">
         <Info size={16} />
-        <div><b>它会怎么工作：</b>章节任务会依次处理阅读/文档/视频/直播与章节测验；独立逐题作业（单选、多选）会打开学习通手机端作答页，逐题 AI 作答并保存，最后一题提交。题干或选项中的图片会自动下载，按题目附带图片再次交给多模态 AI 识别（需要模型支持视觉输入）。分组任务、主观/编程题、正式考试与课堂签到等遇到限制时会以“需要人工”停在队列里，并保留原页面入口。</div>
+        <div><b>它会怎么工作：</b>默认安全模式：章节测验与独立逐题作业都会逐题 AI 作答并保存为草稿，最后一题也仅保存，不提交试卷/作业；队列停在“待手动提交”，你核对后在原页面手动提交。只有在设置 → AI 答题里显式打开“允许 AI 自动提交”才会自动交卷。题干或选项中的图片会自动下载并交给多模态 AI 识别；分组任务、主观/编程题、正式考试与课堂签到遇到限制时会转人工。</div>
       </div>
 
       <div className="auto-status-grid">
         <div className="auto-status"><b style={{ color: 'var(--blue)' }}>{stats.running}</b><span>正在执行</span></div>
         <div className="auto-status"><b>{stats.queued}</b><span>排队中</span></div>
         <div className="auto-status"><b style={{ color: 'var(--green)' }}>{stats.completed}</b><span>已完成</span></div>
+        <div className="auto-status"><b style={{ color: 'var(--blue)' }}>{stats.awaiting_submit}</b><span>待手动提交</span></div>
         <div className="auto-status"><b style={{ color: 'var(--orange)' }}>{stats.manual_required}</b><span>需要人工</span></div>
         <div className="auto-status"><b style={{ color: 'var(--orange)' }}>{stats.failed}</b><span>失败</span></div>
       </div>
@@ -174,8 +176,8 @@ export default function AutomationPage() {
             <div className="panel-body">
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节视频 / 音频</div><div className="agenda-item-sub">取视频状态并上报学习进度</div></div></div>
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">文档与阅读任务</div><div className="agenda-item-sub">调用学习通任务点接口并确认完成状态</div></div></div>
-              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节测验</div><div className="agenda-item-sub">解析题目 → AI 作答 → 提交并确认</div></div></div>
-              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">独立逐题作业</div><div className="agenda-item-sub">单选/多选逐题 AI 作答并保存，最后提交；题干/选项图片自动送多模态模型</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节测验</div><div className="agenda-item-sub">解析题目 → AI 作答 → 默认保存草稿，等待你手动提交</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">独立逐题作业</div><div className="agenda-item-sub">单选/多选逐题 AI 作答并保存草稿，默认不提交；图片题送多模态模型</div></div></div>
               <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">验证码、正式考试、主观/编程题、分组任务、人脸核验、实时签到等</div></div></div>
             </div>
           </section>
