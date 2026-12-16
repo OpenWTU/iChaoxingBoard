@@ -147,3 +147,39 @@ test('独立作业：解析判断题并规范化 AI 返回的真假答案', () =
   assert.equal(normalizeObjectiveAnswer('B', q), 'false');
   assert.equal(normalizeObjectiveAnswer('A、对', q), 'true');
 });
+
+test('任务成功后旧的人工/取消记录自动归档，不覆盖当前任务', async () => {
+  const { run, get, resolveStaleAutomationJobs } = await import('../db.ts');
+  const now = new Date().toISOString();
+  const insert = (status: string) => Number(run(
+    "INSERT INTO automation_jobs(task_id, kind, title, status, message, log, created_at) VALUES ('test-task','chapter','测试章节',?, '旧状态', '', ?)",
+    status, now,
+  ).lastInsertRowid);
+  const oldManual = insert('manual_required');
+  const oldCancelled = insert('cancelled');
+  const current = insert('running');
+
+  const changes = resolveStaleAutomationJobs('test-task', current, '已由后续成功任务解决');
+
+  assert.equal(changes, 2);
+  assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', oldManual)?.status, 'superseded');
+  assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', oldCancelled)?.status, 'superseded');
+  assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', current)?.status, 'running');
+});
+
+test('同一任务只保留最新一条需要人工记录', async () => {
+  const { run, get, resolveOlderManualJobs } = await import('../db.ts');
+  const now = new Date().toISOString();
+  const insert = () => Number(run(
+    "INSERT INTO automation_jobs(task_id, kind, title, status, message, log, created_at) VALUES ('test-task-dup','chapter','重复任务','manual_required','需要人工','',?)",
+    now,
+  ).lastInsertRowid);
+  const older = insert();
+  const latest = insert();
+
+  const changes = resolveOlderManualJobs('test-task-dup', latest);
+
+  assert.equal(changes, 1);
+  assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', older)?.status, 'superseded');
+  assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', latest)?.status, 'manual_required');
+});

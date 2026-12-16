@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { all, get, run, logActivity } from '../db.ts';
+import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
 import { DATA_DIR } from '../config.ts';
 import { getChaoxingClient } from './session.ts';
@@ -1070,7 +1070,7 @@ export async function submitHomeworkDirect(taskId: string): Promise<{ jobId: num
     const doneAt = nowIso();
     run("UPDATE tasks SET completed = 1, completed_at = ?, completion_source = 'automation', active = 0 WHERE id = ?", doneAt, task.id);
     run("UPDATE automation_jobs SET status = 'completed', progress = 100, message = ?, finished_at = ? WHERE id = ?", '已提交', doneAt, jobId);
-    run("UPDATE automation_jobs SET status = 'completed', message = ?, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND id <> ? AND status = 'awaiting_submit'", '已提交完成', doneAt, task.id, jobId);
+    resolveStaleAutomationJobs(task.id, jobId, '作业已提交，历史提示自动关闭');
     appendLog(jobId, '任务完成');
     notifyInApp('success', '作业已提交', task.title, task.id, 'automation');
     if (getSettingBool('autoPlanEnabled', true)) { try { buildAutoPlan({ trigger: '作业提交后重排' }); } catch { /* ignore */ } }
@@ -1080,6 +1080,7 @@ export async function submitHomeworkDirect(taskId: string): Promise<{ jobId: num
     const message = (error as Error).message.slice(0, 300);
     run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', manual ? 'manual_required' : 'failed', message, nowIso(), jobId);
     appendLog(jobId, `${manual ? '提交未完成' : '提交失败'}：${message}`);
+    if (manual) resolveOlderManualJobs(task.id, jobId);
     notifyInApp(manual ? 'warning' : 'error', manual ? '提交需要处理' : '提交失败', `${task.title}：${message}`, task.id, 'automation');
     throw error;
   }
@@ -1239,7 +1240,7 @@ async function drainQueue(): Promise<void> {
         const task = job.task_id ? get<TaskRow>('SELECT * FROM tasks WHERE id = ?', job.task_id) : undefined;
         if (task) {
           run("UPDATE tasks SET completed = 1, completed_at = ?, completion_source = 'automation', active = 0 WHERE id = ?", nowIso(), task.id);
-          run("UPDATE automation_jobs SET status = 'completed', message = ?, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND id <> ? AND status = 'awaiting_submit'", '已提交完成', nowIso(), task.id, job.id);
+          resolveStaleAutomationJobs(task.id, job.id, '已由后续成功任务解决');
           notifyInApp('success', '自动学习已完成', task.title, task.id, 'automation');
         }
         run("UPDATE automation_jobs SET status = 'completed', progress = 100, message = ?, finished_at = ? WHERE id = ?", '已完成', nowIso(), job.id);
@@ -1253,6 +1254,10 @@ async function drainQueue(): Promise<void> {
         const message = (error as Error).message.slice(0, 300);
         run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', status, message, nowIso(), job.id);
         appendLog(job.id, `${awaiting ? '等待手动提交' : manual ? '转人工处理' : '执行失败'}：${message}`);
+        if (manual && job.task_id) resolveOlderManualJobs(job.task_id, job.id);
+        if (awaiting && job.task_id) {
+          resolveStaleAutomationJobs(job.task_id, job.id, '已由后续草稿/检查任务更新');
+        }
         notifyInApp(
           awaiting ? 'info' : manual ? 'warning' : 'error',
           awaiting ? '答案已保存，等待你手动提交' : manual ? '需要手动处理' : '自动处理失败',

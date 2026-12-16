@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { all, get, run, setSetting, getSetting, logActivity } from './db.ts';
+import { all, get, run, setSetting, getSetting, logActivity, resolveStaleAutomationJobs } from './db.ts';
 import { bindChaoxingAccount, importCookie, getAccountStatus } from './services/session.ts';
 import { syncAll, getSyncStatus } from './services/sync.ts';
 import { buildAutoPlan, getAvailability, getPlannerSummary, defaultAvailability } from './services/planner.ts';
@@ -235,6 +235,7 @@ api.patch('/tasks/:id', (req, res) => {
   if (fields.length === 0) return res.json({ task: decorateTask(task) });
   params.push(task.id);
   run(`UPDATE tasks SET ${fields.join(', ')} WHERE id = ?`, ...params);
+  if ('completed' in body && body.completed) resolveStaleAutomationJobs(task.id, undefined, '任务已完成，历史提示自动关闭');
   if (('completed' in body || 'deadline' in body || 'estimated_minutes' in body) && getSetting<boolean>('autoPlanEnabled', true)) {
     buildAutoPlan({ trigger: '任务变更' });
   }
@@ -394,7 +395,10 @@ api.post('/planner/run', (_req, res) => {
 /* ------------------------------- automation ----------------------------- */
 api.get('/automation/jobs', (_req, res) => {
   const jobs = all<any>(`SELECT j.*, t.course_name, t.kind AS task_kind, t.url AS task_url
-    FROM automation_jobs j LEFT JOIN tasks t ON t.id = j.task_id ORDER BY j.id DESC LIMIT 100`);
+    FROM automation_jobs j LEFT JOIN tasks t ON t.id = j.task_id
+    WHERE j.status IN ('running','queued','failed','manual_required','awaiting_submit')
+       OR j.id IN (SELECT id FROM automation_jobs ORDER BY id DESC LIMIT 100)
+    ORDER BY j.id DESC`);
   res.json({ jobs });
 });
 

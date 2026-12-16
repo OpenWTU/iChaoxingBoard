@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getChaoxingClient } from './session.ts';
-import { run, get, all, transaction, logActivity } from '../db.ts';
+import { run, get, all, transaction, logActivity, resolveStaleAutomationJobs } from '../db.ts';
 import { nowIso } from '../time.ts';
 import type { RawChaoxingTask, TaskRow, CourseRow } from '../types.ts';
 import { setSetting, getSetting } from '../db.ts';
@@ -45,6 +45,7 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
     raw.score ?? null, raw.deadline || null, raw.startAt || null, completed, completed ? (existing?.completed_at || raw.completedAt || now) : null,
     completionSource, active, raw.priority ?? 0, raw.estimatedMinutes ?? 45, raw.url || '',
     raw.detailUrl || '', raw.parentId || null, JSON.stringify(raw.raw ?? {}), existing?.first_seen_at || now, now, now);
+  if (completed) resolveStaleAutomationJobs(id, undefined, '任务已完成，历史提示自动关闭');
   return { id, created: !existing };
 }
 

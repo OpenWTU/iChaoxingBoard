@@ -232,6 +232,28 @@ export function initDb(): void {
     ['rank_updated_at', 'TEXT'],
   ]);
   addMissingColumns('tasks', [['score', 'REAL']]);
+
+  // 任务已经完成时，旧的人工/失败/取消提示不应继续挂在“当前队列”里。
+  db.prepare(`
+    UPDATE automation_jobs
+    SET status = 'superseded', message = '任务已完成，历史提示自动关闭',
+        finished_at = COALESCE(finished_at, ?)
+    WHERE status IN ('manual_required', 'failed', 'awaiting_submit', 'cancelled')
+      AND task_id IN (SELECT id FROM tasks WHERE completed = 1)
+  `).run(new Date().toISOString());
+
+  // 同一任务只保留最新一条“需要人工”，旧提示归档，避免重复挂起。
+  db.prepare(`
+    UPDATE automation_jobs
+    SET status = 'superseded', message = '同一任务已有更新的处理记录',
+        finished_at = COALESCE(finished_at, ?)
+    WHERE status = 'manual_required' AND task_id IS NOT NULL
+      AND id NOT IN (
+        SELECT MAX(id) FROM automation_jobs
+        WHERE status = 'manual_required' AND task_id IS NOT NULL
+        GROUP BY task_id
+      )
+  `).run(new Date().toISOString());
 }
 
 initDb();
@@ -259,6 +281,31 @@ export function get<T = any>(sql: string, ...params: any[]): T | undefined {
 
 export function run(sql: string, ...params: any[]): { changes: number; lastInsertRowid: number | bigint } {
   return db.prepare(sql).run(...params);
+}
+
+/**
+ * 一个任务有了更新、更成功的结果后，把同一任务旧的待人工/失败/待提交/取消记录归档，
+ * 避免“已经解决的事情”继续挂在当前队列里。保留 keepJobId 对应的当前任务。
+ */
+export function resolveStaleAutomationJobs(taskId: string, keepJobId?: number, reason = '已由后续成功任务解决'): number {
+  const now = new Date().toISOString();
+  const params: any[] = [reason, now, taskId];
+  let sql = `UPDATE automation_jobs
+    SET status = 'superseded', message = ?, finished_at = COALESCE(finished_at, ?)
+    WHERE task_id = ? AND status IN ('manual_required', 'failed', 'awaiting_submit', 'cancelled')`;
+  if (keepJobId !== undefined) {
+    sql += ' AND id <> ?';
+    params.push(keepJobId);
+  }
+  return run(sql, ...params).changes;
+}
+
+export function resolveOlderManualJobs(taskId: string, keepJobId: number): number {
+  const now = new Date().toISOString();
+  return run(`UPDATE automation_jobs
+    SET status = 'superseded', message = '同一任务已有更新的处理记录', finished_at = COALESCE(finished_at, ?)
+    WHERE task_id = ? AND id <> ? AND status = 'manual_required'`,
+    now, taskId, keepJobId).changes;
 }
 
 export function transaction<T>(fn: () => T): T {
