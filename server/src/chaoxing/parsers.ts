@@ -1,0 +1,398 @@
+import * as cheerio from 'cheerio';
+import { parseLocalDateTime, toIso } from '../time.ts';
+
+export function cleanText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseDeadline(text: string, now = new Date()): string | null {
+  if (!text) return null;
+  const cleaned = cleanText(text);
+  const candidates: Array<{ index: number; iso: string }> = [];
+  const full = /20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[ T]+(?:\d{1,2})[:：时](?:\d{1,2})(?:[:：分]\d{1,2})?)?/g;
+  for (const m of cleaned.matchAll(full)) {
+    const d = parseLocalDateTime(m[0]);
+    if (d) candidates.push({ index: m.index || 0, iso: d.toISOString() });
+  }
+  if (candidates.length === 0) {
+    const md = /(?<!\d)(\d{1,2})[-/月](\d{1,2})日?\s+(\d{1,2})[:：](\d{1,2})/g;
+    const nowLocalYear = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(now));
+    for (const m of cleaned.matchAll(md)) {
+      let d = parseLocalDateTime(`${nowLocalYear}-${m[1]}-${m[2]} ${m[3]}:${m[4]}`);
+      if (d && d.getTime() < now.getTime() - 180 * 86_400_000) {
+        d = parseLocalDateTime(`${nowLocalYear + 1}-${m[1]}-${m[2]} ${m[3]}:${m[4]}`);
+      }
+      if (d) candidates.push({ index: m.index || 0, iso: d.toISOString() });
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const score = (item: { index: number }) => {
+    const window = cleaned.slice(Math.max(0, item.index - 18), item.index).toLowerCase();
+    if (/截止|截至|deadline/.test(window)) return 3;
+    if (/结束|expire|endtime/.test(window)) return 1;
+    return 0;
+  };
+  const max = Math.max(...candidates.map(score));
+  const pool = max > 0 ? candidates.filter((c) => score(c) === max) : candidates;
+  return pool.sort((a, b) => (a.iso < b.iso ? 1 : -1))[0]?.iso ?? null;
+}
+
+export interface ParsedCourse {
+  courseId: string;
+  classId: string;
+  name: string;
+  teacher: string;
+  cpi: string;
+  enc: string;
+  coverUrl: string;
+}
+
+export function parseCourseList(json: any): ParsedCourse[] {
+  const out: ParsedCourse[] = [];
+  const seen = new Set<string>();
+  for (const channel of json?.channelList || []) {
+    const content = channel?.content;
+    for (const data of content?.course?.data || []) {
+      const courseId = String(data?.id || '').trim();
+      const classId = String(content?.id || data?.classid || '').trim();
+      if (!courseId || !classId) continue;
+      const key = `${courseId}:${classId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        courseId,
+        classId,
+        name: String(data?.name || content?.name || '未命名课程'),
+        teacher: String(data?.teacherfactor || ''),
+        cpi: String(content?.cpi || ''),
+        enc: String(content?.enc || ''),
+        coverUrl: String(data?.imageurl || ''),
+      });
+    }
+  }
+  return out;
+}
+
+export interface CoursePoint {
+  id: string;
+  title: string;
+  jobCount: number;
+  completed: boolean;
+  locked: boolean;
+  hint: string;
+}
+
+export function parseCoursePoints(html: string): CoursePoint[] {
+  const $ = cheerio.load(html);
+  const out: CoursePoint[] = [];
+  $('div.chapter_unit li div[id^="cur"]').each((_, el) => {
+    const node = $(el);
+    const id = String(node.attr('id') || '').replace(/^cur/, '');
+    if (!id) return;
+    const title = cleanText(node.find('a.clicktitle').first().text() || node.find('.clicktitle').first().attr('title') || '');
+    if (!title) return;
+    const jobCount = Number(node.find('input.knowledgeJobCount').attr('value') || 1) || 1;
+    const hint = cleanText(node.find('span.bntHoverTips').text());
+    const locked = hint.includes('解锁') || node.text().includes('需解锁');
+    const completed = hint.includes('已完成') || node.find('.orange, .complete, .icon_Completed').length > 0;
+    const pendingMatch = hint.match(/(\d+)\s*个待完成任务点/);
+    out.push({
+      id, title, jobCount, completed, locked,
+      hint: pendingMatch ? hint : (hint || (completed ? '已完成' : '未完成')),
+    });
+  });
+  return out;
+}
+
+export interface ChapterJob {
+  type: string;
+  jobid: string;
+  name: string;
+  passed: boolean;
+  objectid?: string;
+  otherinfo?: string;
+  jtoken?: string;
+  aid?: string;
+  mid?: string;
+  enc?: string;
+  raw: any;
+}
+
+export interface ChapterCardsResult {
+  jobs: ChapterJob[];
+  defaults: Record<string, any>;
+  notOpen: boolean;
+  emptyPage: boolean;
+}
+
+function parseMArg(html: string): any | null {
+  const inline = html.replace(/\s+/g, ' ');
+  // 页面通常先出现 `mArg = "";` 的空赋值，后面才是真正的对象；必须从 `{` 起点逐个尝试。
+  const re = /mArg\s*=\s*\{/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(inline)) !== null) {
+    const start = match.index + match[0].length - 1;
+    let depth = 0;
+    let inString = false;
+    let quote = '';
+    let escaped = false;
+    for (let i = start; i < inline.length; i++) {
+      const ch = inline[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === quote) inString = false;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { inString = true; quote = ch; continue; }
+      if (ch === '{') depth++;
+      if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(inline.slice(start, i + 1));
+            if (parsed && Array.isArray(parsed.attachments)) return parsed;
+          } catch { /* 继续尝试后面的赋值 */ }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function isTruthy(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  return ['true', '1', 'yes', 'y', 'passed'].includes(String(value ?? '').toLowerCase());
+}
+
+export function parseChapterCards(html: string): ChapterCardsResult {
+  if (html.includes('章节未开放')) return { jobs: [], defaults: {}, notOpen: true, emptyPage: false };
+  const mArg = parseMArg(html);
+  if (!mArg) return { jobs: [], defaults: {}, notOpen: false, emptyPage: html.includes('暂无任务点') };
+  const defaults = mArg.defaults || {};
+  const jobs: ChapterJob[] = [];
+  for (const card of mArg.attachments || []) {
+    if (isTruthy(card.isPassed)) continue;
+    const prop = card.property || {};
+    let type = String(card.type || prop.type || '').toLowerCase();
+    const isLive = type.includes('live') || prop.liveId != null || prop.streamName != null ||
+      String(prop.type || '').toLowerCase().includes('live') || String(prop.resourceType || '').toLowerCase().includes('live');
+    if (isLive) type = 'live';
+    else if (type === 'video') type = 'video';
+    else if (type === 'audio') type = 'audio';
+    else if (type === 'document') type = 'document';
+    else if (type === 'workid') type = 'work';
+    else if (type === 'read') type = 'read';
+    else if (card.job == null) type = 'read';
+    const name = String(prop.name || prop.title || (type === 'live' ? '直播任务' : type === 'read' ? '阅读任务' : type === 'work' ? '章节测验' : '章节任务'));
+    if (!card.jobid && !card.job && !card.id && type !== 'read') continue;
+    jobs.push({
+      type,
+      jobid: String(card.jobid || card.job?.jobid || card.id || ''),
+      name,
+      passed: false,
+      objectid: String(card.objectId || prop.objectid || ''),
+      otherinfo: String(card.otherInfo || card.otherinfo || ''),
+      jtoken: String(card.jtoken || ''),
+      aid: String(card.aid || ''),
+      mid: String(card.mid || ''),
+      enc: String(card.enc || ''),
+      raw: card,
+    });
+  }
+  return { jobs, defaults, notOpen: false, emptyPage: false };
+}
+
+export interface ParsedMobileTask {
+  sourceId: string;
+  kind: 'homework' | 'exam';
+  title: string;
+  status: string;
+  courseId: string;
+  classId: string;
+  detailUrl: string;
+  courseName: string;
+}
+
+function absoluteChaoxing(data: string): string {
+  if (!data) return '';
+  if (/^https?:\/\//.test(data)) return data;
+  return `https://mooc1-api.chaoxing.com${data.startsWith('/') ? '' : '/'}${data}`;
+}
+
+export function parseWorkList(html: string): ParsedMobileTask[] {
+  const $ = cheerio.load(html);
+  const out: ParsedMobileTask[] = [];
+  const seen = new Set<string>();
+  $('li[onclick*="goTask"]').each((_, el) => {
+    const node = $(el);
+    const data = node.attr('data') || '';
+    if (!data) return;
+    const url = absoluteChaoxing(data);
+    const title = cleanText(node.find('p').first().text() || node.find('[aria-label]').first().attr('aria-label')?.replace(/^作业名称/, '') || '未命名作业');
+    const status = cleanText(node.find('.status').first().text() || node.find('[aria-label]').attr('aria-label')?.match(/作业状态([^所]+)/)?.[1] || '');
+    const courseText = cleanText(node.find('div[role="option"] > span').last().text() || '').replace(/^《|》$/g, '');
+    let courseId = '', classId = '', workId = '';
+    try {
+      const u = new URL(url);
+      courseId = u.searchParams.get('courseId') || '';
+      classId = u.searchParams.get('classId') || u.searchParams.get('clazzId') || '';
+      workId = u.searchParams.get('workId') || u.searchParams.get('taskrefId') || u.searchParams.get('activeId') || '';
+    } catch { /* ignore */ }
+    if (!workId) workId = `${courseId}-${title}`;
+    if (seen.has(workId)) return;
+    seen.add(workId);
+    out.push({ sourceId: `work:${workId}`, kind: 'homework', title, status, courseId, classId, detailUrl: url, courseName: courseText });
+  });
+  return out;
+}
+
+export function parseExamList(html: string): ParsedMobileTask[] {
+  const $ = cheerio.load(html);
+  const out: ParsedMobileTask[] = [];
+  const seen = new Set<string>();
+  $('li[onclick*="goTask"]').each((_, el) => {
+    const node = $(el);
+    const data = node.attr('data') || '';
+    if (!data) return;
+    const url = absoluteChaoxing(data);
+    let courseId = '', classId = '', examId = '';
+    try {
+      const u = new URL(url);
+      courseId = u.searchParams.get('courseId') || '';
+      classId = u.searchParams.get('classId') || u.searchParams.get('clazzId') || '';
+      examId = u.searchParams.get('taskrefId') || u.searchParams.get('examId') || '';
+    } catch { /* ignore */ }
+    if (!examId) return;
+    const title = cleanText(node.find('dt').first().text() || node.find('.ks_text').find('dt, p').first().text() || node.attr('title') || '未命名考试');
+    const status = cleanText(node.find('.ks_state').first().text() || node.find('[aria-label]').attr('aria-label')?.match(/考试状态[：:]([^;；]+)/)?.[1] || '');
+    if (seen.has(examId)) return;
+    seen.add(examId);
+    out.push({ sourceId: `exam:${examId}`, kind: 'exam', title, status, courseId, classId, detailUrl: url, courseName: '' });
+  });
+  return out;
+}
+
+export interface DeadlineInfo { startAt: string | null; deadline: string | null; }
+
+export function extractDeadlineFromHtml(html: string, now = new Date()): DeadlineInfo {
+  const text = cleanText(html);
+  const dateExpr = '((?:20\\d{2}[-/.年])?\\d{1,2}[-/.月]\\d{1,2}日?\\s*\\d{1,2}[:：]\\d{1,2})';
+  const startMatch = text.match(new RegExp(`(?:开始时间|考试开始)[:：]?\\s*${dateExpr}`));
+  const endMatch = text.match(new RegExp(`(?:截止时间|结束时间)[:：]?\\s*${dateExpr}`));
+  let startAt = startMatch ? parseDeadline(startMatch[1], now) : null;
+  let deadline = endMatch ? parseDeadline(endMatch[1], now) : null;
+  const htmlForTs = html.replace(/\s+/g, ' ');
+  if (!deadline) {
+    const m = htmlForTs.match(/(?:endTime|end_time|deadline|examEndTime)["']?\s*[:=]\s*["']?(\d{10,13})/);
+    if (m) {
+      const n = Number(m[1]);
+      deadline = new Date(n < 1e12 ? n * 1000 : n).toISOString();
+    }
+  }
+  if (!startAt) {
+    const m = htmlForTs.match(/(?:startTime|start_time|examStartTime)["']?\s*[:=]\s*["']?(\d{10,13})/);
+    if (m) {
+      const n = Number(m[1]);
+      startAt = new Date(n < 1e12 ? n * 1000 : n).toISOString();
+    }
+  }
+  if (!deadline) deadline = parseDeadline(text, now);
+  return { startAt, deadline };
+}
+
+export interface TimetableLesson {
+  id: string;
+  courseName: string;
+  teacher: string;
+  room: string;
+  dayOfWeek: number;
+  startPeriod: number;
+  endPeriod: number;
+  startTime: string;
+  endTime: string;
+  weeks: number[];
+  campus: string;
+  raw: any;
+}
+
+export function parseCurriculum(json: any, requestedWeek: number | null): { maxWeek: number; currentWeek: number; lessons: TimetableLesson[] } {
+  const data = json?.data || {};
+  const cur = data.curriculum || {};
+  const baseTimes: string[] = cur.lessonTimeConfigArray || [];
+  const campusTimes: any[] = cur.campusLessonTimeConfigArray || [];
+  const maxWeek = Math.min(60, Number(cur.maxWeek) || 25);
+  const currentWeek = Number(cur.currentWeek) || 1;
+  const lessons: TimetableLesson[] = [];
+  for (const row of data.lessonArray || []) {
+    const campus = String(row?.extend?.campus || '');
+    const campusGroup = campusTimes.find((g) => String(g?.name || '') === campus && Array.isArray(g?.timeConfig) && g.timeConfig.length > 0);
+    const times: string[] = campusGroup?.timeConfig || baseTimes || [];
+    const startPeriod = Number(row.beginNumber) || 1;
+    const length = Number(row.length) || 1;
+    const endPeriod = startPeriod + length - 1;
+    const first = times[startPeriod - 1] || '';
+    const last = times[Math.min(times.length, endPeriod) - 1] || first;
+    const startTime = first.split('-')[0] || '08:00';
+    const endTime = last.split('-')[1] || first.split('-')[1] || startTime;
+    const week = Number(row.weeks) || requestedWeek || currentWeek;
+    const rawWeeks = String(row.weeks || '').split(',').map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    lessons.push({
+      id: `${row.lessonId || row.id || `${row.name}-${startPeriod}-${row.dayOfWeek}`}:${row.dayOfWeek}:${startPeriod}:${row.location || ''}`,
+      courseName: String(row.name || row.displayCourseName || '未命名课程'),
+      teacher: String(row.teacherName || ''),
+      room: String(row.location || row.onlineLocation || row.place || ''),
+      dayOfWeek: Math.min(7, Math.max(1, Number(row.dayOfWeek) || 1)),
+      startPeriod, endPeriod, startTime, endTime,
+      weeks: rawWeeks.length ? rawWeeks : [week],
+      campus,
+      raw: row,
+    });
+  }
+  return { maxWeek, currentWeek, lessons };
+}
+
+export function mergeTimetable(lessons: TimetableLesson[]): TimetableLesson[] {
+  const map = new Map<string, TimetableLesson>();
+  for (const lesson of lessons) {
+    const key = `${lesson.courseName}|${lesson.teacher}|${lesson.room}|${lesson.dayOfWeek}|${lesson.startPeriod}|${lesson.endPeriod}|${lesson.campus}`;
+    const existing = map.get(key);
+    if (existing) existing.weeks = [...new Set([...existing.weeks, ...lesson.weeks])].sort((a, b) => a - b);
+    else map.set(key, { ...lesson, weeks: [...new Set(lesson.weeks)].sort((a, b) => a - b) });
+  }
+  return [...map.values()];
+}
+
+export function parseActiveList(json: any): Array<{
+  id: string; title: string; type: string; status: number; startAt: number; endAt: number; raw: any;
+}> {
+  const out = [];
+  for (const a of json?.data?.activeList || []) {
+    const id = String(a?.id || '');
+    if (!id) continue;
+    out.push({
+      id,
+      title: String(a?.nameOne || a?.nameTwo || a?.nameFour || `课堂活动 ${id}`),
+      type: String(a?.nameOne || a?.type || 'activity'),
+      status: Number(a?.status || 0),
+      startAt: Number(a?.startTime || 0),
+      endAt: Number(a?.endTime || 0),
+      raw: a,
+    });
+  }
+  return out;
+}

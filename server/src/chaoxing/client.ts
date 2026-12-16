@@ -1,0 +1,357 @@
+import crypto from 'node:crypto';
+import {
+  parseActiveList, parseChapterCards, parseCourseList, parseCoursePoints, parseExamList,
+  parseWorkList, parseCurriculum, mergeTimetable, extractDeadlineFromHtml, cleanText,
+  type ParsedCourse, type ChapterJob, type ParsedMobileTask, type TimetableLesson,
+} from './parsers.ts';
+
+const AES_KEY = 'u2oh6Vu^HWe4_AES';
+const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const UA_MOBILE = 'Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const MOBILE_API = 'https://mooc1-api.chaoxing.com';
+const WEB_API = 'https://mooc1.chaoxing.com';
+
+export function encryptPassword(password: string): string {
+  const key = Buffer.from(AES_KEY, 'utf8');
+  const cipher = crypto.createCipheriv('aes-128-cbc', key, key);
+  let out = cipher.update(password, 'utf8', 'base64');
+  out += cipher.final('base64');
+  return out;
+}
+
+export class CookieJar {
+  map = new Map<string, string>();
+
+  constructor(init?: string | Record<string, string>) {
+    if (typeof init === 'string') this.setFromString(init);
+    else if (init) for (const [k, v] of Object.entries(init)) this.map.set(k, v);
+  }
+
+  setFromString(cookie: string): void {
+    for (const pair of String(cookie || '').split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) continue;
+      const name = pair.slice(0, idx).trim();
+      const value = pair.slice(idx + 1).trim();
+      if (name) this.map.set(name, value);
+    }
+  }
+
+  addFromResponse(res: Response): void {
+    const raw = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const item of raw) {
+      const pair = item.split(';')[0];
+      const idx = pair.indexOf('=');
+      if (idx > 0) this.map.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+    }
+  }
+
+  header(): string {
+    return [...this.map.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
+  get(name: string): string | undefined { return this.map.get(name); }
+  toJSON(): Record<string, string> { return Object.fromEntries(this.map.entries()); }
+  clear(): void { this.map.clear(); }
+}
+
+function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
+
+export class ChaoxingError extends Error {
+  status?: number;
+  code?: string;
+  constructor(message: string, opts: { status?: number; code?: string } = {}) {
+    super(message);
+    this.name = 'ChaoxingError';
+    this.status = opts.status;
+    this.code = opts.code;
+  }
+}
+
+export class AuthError extends ChaoxingError {
+  constructor(message: string) { super(message, { code: 'auth_required' }); this.name = 'AuthError'; }
+}
+
+export interface RequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string | URLSearchParams;
+  timeoutMs?: number;
+  maxRedirects?: number;
+  allowRedirect?: boolean;
+  mobile?: boolean;
+}
+
+export interface ChaoxingResponse {
+  status: number;
+  finalUrl: string;
+  text: string;
+  headers: Headers;
+}
+
+export class ChaoxingClient {
+  jar: CookieJar;
+  private lastRequestAt = 0;
+  private minIntervalMs = 320;
+  uid: string;
+  displayName = '';
+
+  constructor(opts: { cookies?: string | Record<string, string>; jar?: CookieJar; minIntervalMs?: number } = {}) {
+    this.jar = opts.jar || new CookieJar(opts.cookies || '');
+    this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
+    this.minIntervalMs = opts.minIntervalMs ?? 320;
+  }
+
+  getCookieString(): string { return this.jar.header(); }
+  isCookiePresent(): boolean { return this.jar.map.size > 0; }
+
+  async request(url: string, opts: RequestOptions = {}): Promise<ChaoxingResponse> {
+    const maxAttempts = 3;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await this.requestOnce(url, opts);
+      } catch (error) {
+        lastError = error;
+        if (error instanceof AuthError) throw error;
+        const status = error instanceof ChaoxingError ? error.status : undefined;
+        if (attempt >= maxAttempts || (status && status < 500 && status !== 429)) throw error;
+        await sleep(800 * attempt + Math.random() * 500);
+      }
+    }
+    throw lastError;
+  }
+
+  private async requestOnce(url: string, opts: RequestOptions): Promise<ChaoxingResponse> {
+    let method = (opts.method || 'GET').toUpperCase();
+    let currentUrl = url;
+    let body = opts.body;
+    const maxRedirects = opts.allowRedirect === false ? 0 : (opts.maxRedirects ?? 6);
+    for (let redirect = 0; redirect <= maxRedirects; redirect++) {
+      const wait = this.lastRequestAt + this.minIntervalMs - Date.now();
+      if (wait > 0) await sleep(wait);
+      this.lastRequestAt = Date.now();
+      const headers: Record<string, string> = {
+        'User-Agent': opts.mobile ? UA_MOBILE : UA_DESKTOP,
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
+        ...opts.headers,
+      };
+      const cookie = this.jar.header();
+      if (cookie) headers.Cookie = cookie;
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, {
+          method,
+          headers,
+          body: method !== 'GET' && method !== 'HEAD' ? body : undefined,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000),
+        });
+      } catch (error) {
+        throw new ChaoxingError(`请求学习通失败：${(error as Error).message}`, { code: 'network' });
+      }
+      this.jar.addFromResponse(res);
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        if (redirect === maxRedirects) {
+          return { status: res.status, finalUrl: currentUrl, text: '', headers: res.headers };
+        }
+        const location = res.headers.get('location');
+        if (!location) throw new ChaoxingError(`学习通返回了无 Location 的重定向（${res.status}）`, { status: res.status });
+        currentUrl = new URL(location, currentUrl).toString();
+        if (res.status === 303) { method = 'GET'; body = undefined; }
+        if (currentUrl.includes('passport2.chaoxing.com') && !url.includes('passport2')) {
+          throw new AuthError('学习通登录已失效，请重新绑定账号');
+        }
+        continue;
+      }
+      if (res.status === 429) throw new ChaoxingError('学习通限流（429），稍后自动重试', { status: 429, code: 'rate_limited' });
+      if (res.status >= 500) throw new ChaoxingError(`学习通服务异常（HTTP ${res.status}）`, { status: res.status });
+      const text = await res.text();
+      return { status: res.status, finalUrl: currentUrl, text, headers: res.headers };
+    }
+    throw new ChaoxingError('重定向次数过多');
+  }
+
+  async login(username: string, password: string): Promise<void> {
+    this.jar.clear();
+    const loginPage = 'https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com';
+    try { await this.request(loginPage); } catch { /* 预取失败不阻塞登录 */ }
+    const form = new URLSearchParams({
+      uname: username,
+      password: encryptPassword(password),
+      fid: '-1',
+      refer: 'https%3A%2F%2Fi.chaoxing.com',
+      t: 'true',
+      forbidotherlogin: '0',
+      validate: '',
+      doubleFactorLogin: '0',
+      independentId: '0',
+    });
+    let res: ChaoxingResponse;
+    try {
+      res = await this.request('https://passport2.chaoxing.com/fanyalogin', {
+        method: 'POST', body: form,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+        allowRedirect: false, maxRedirects: 0,
+      });
+    } catch (error) {
+      if (error instanceof AuthError) throw new AuthError('登录被重定向，可能需要验证码或二次验证，请改用 Cookie 方式');
+      throw error;
+    }
+    let payload: any;
+    try { payload = JSON.parse(res.text); }
+    catch { throw new AuthError('登录接口返回非 JSON，可能触发了验证码或安全验证'); }
+    const ok = payload?.status === true || payload?.status === 1 || payload?.status === 'true' || payload?.status === '1';
+    if (!ok) {
+      const msg = payload?.msg || payload?.msg2 || payload?.message || '账号或密码不正确';
+      throw new AuthError(`学习通登录失败：${msg}`);
+    }
+    try { await this.request('https://i.chaoxing.com/base', { mobile: false }); } catch { /* cookie 可能已足够 */ }
+    this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
+    if (!this.uid) {
+      // 有些登录分支只在后续课程接口才种下 _uid
+      const probe = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false });
+      this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
+      if (!this.uid && probe.status !== 200) throw new AuthError('登录成功但未获取到会话 Cookie，请重试');
+    }
+  }
+
+  async validateSession(): Promise<boolean> {
+    try {
+      const res = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false });
+      if (res.status >= 300) return false;
+      return res.text.includes('channelList') || res.text.includes('"course"');
+    } catch { return false; }
+  }
+
+  async fetchCourses(): Promise<ParsedCourse[]> {
+    const res = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false });
+    if (res.status >= 300) throw new AuthError('学习通登录已失效，请重新登录');
+    let json: any;
+    try { json = JSON.parse(res.text); } catch { throw new ChaoxingError('课程列表接口返回格式异常'); }
+    const courses = parseCourseList(json);
+    if (courses.length === 0) {
+      // 兜底：会话可能仍有效但 JSON 结构变化
+      const retry = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1');
+      const retryCourses = (() => { try { return parseCourseList(JSON.parse(retry.text)); } catch { return []; } })();
+      if (retryCourses.length === 0) {
+        const ok = await this.validateSession();
+        if (!ok) throw new AuthError('学习通登录已失效，请重新登录');
+      }
+      return retryCourses;
+    }
+    return courses;
+  }
+
+  async openCourse(course: ParsedCourse): Promise<{ finalUrl: string; enc: string; openc: string; cpi: string }> {
+    const url = `https://mooc1.chaoxing.com/visit/stucoursemiddle?courseid=${encodeURIComponent(course.courseId)}&clazzid=${encodeURIComponent(course.classId)}&vc=1&cpi=${encodeURIComponent(course.cpi || '0')}`;
+    const res = await this.request(url);
+    const enc = res.text.match(/enc\s*:\s*['"]([0-9a-f]{16,})['"]/i)?.[1] || res.text.match(/[?&]enc=([0-9a-f]{16,})/i)?.[1] || '';
+    const openc = res.text.match(/openc\s*:\s*['"]([0-9a-f]{16,})['"]/i)?.[1] || res.text.match(/[?&]openc=([0-9a-f]{16,})/i)?.[1] || '';
+    const cpi = res.text.match(/cpi\s*:\s*['"](\d+)['"]/i)?.[1] || res.text.match(/[?&]cpi=(\d+)/i)?.[1] || course.cpi;
+    return { finalUrl: res.finalUrl, enc, openc, cpi };
+  }
+
+  async fetchCoursePoints(course: ParsedCourse) {
+    const url = `https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=${encodeURIComponent(course.courseId)}&clazzid=${encodeURIComponent(course.classId)}&cpi=${encodeURIComponent(course.cpi || '0')}&ut=s`;
+    const res = await this.request(url);
+    if (res.text.includes('passport2.chaoxing.com')) throw new AuthError('学习通登录已失效，请重新登录');
+    return parseCoursePoints(res.text);
+  }
+
+  async fetchChapterJobs(course: ParsedCourse, knowledgeId: string): Promise<{ jobs: ChapterJob[]; defaults: Record<string, any>; notOpen: boolean; emptyPage: boolean }> {
+    const allJobs: ChapterJob[] = [];
+    let defaults: Record<string, any> = {};
+    for (const num of ['0', '1', '2', '3']) {
+      const url = `https://mooc1.chaoxing.com/mooc-ans/knowledge/cards?clazzid=${encodeURIComponent(course.classId)}&courseid=${encodeURIComponent(course.courseId)}&knowledgeid=${encodeURIComponent(knowledgeId)}&ut=s&cpi=${encodeURIComponent(course.cpi || '0')}&v=2025-0424-1038-3&mooc2=1&num=${num}`;
+      const res = await this.request(url);
+      const parsed = parseChapterCards(res.text);
+      if (parsed.notOpen) return { ...parsed, jobs: [] };
+      if (parsed.jobs.length === 0 && num === '0' && parsed.emptyPage) return { jobs: [], defaults: {}, notOpen: false, emptyPage: true };
+      defaults = { ...defaults, ...parsed.defaults };
+      const seen = new Set(allJobs.map((j) => `${j.type}:${j.jobid}`));
+      for (const job of parsed.jobs) {
+        const key = `${job.type}:${job.jobid}`;
+        if (!seen.has(key)) { seen.add(key); allJobs.push(job); }
+      }
+    }
+    return { jobs: allJobs, defaults, notOpen: false, emptyPage: false };
+  }
+
+  async fetchWorkAndExam(): Promise<ParsedMobileTask[]> {
+    const worksRes = await this.request(`${MOBILE_API}/work/stu-work`);
+    const examsRes = await this.request(`${MOBILE_API}/exam-ans/exam/phone/examcode`);
+    return [...parseWorkList(worksRes.text), ...parseExamList(examsRes.text)];
+  }
+
+  async fetchDetailDeadline(detailUrl: string): Promise<{ startAt: string | null; deadline: string | null; title?: string; rawText?: string }> {
+    const res = await this.request(detailUrl);
+    const dates = extractDeadlineFromHtml(res.text);
+    return { ...dates, rawText: cleanText(res.text).slice(0, 2000) };
+  }
+
+  async fetchTimetable(): Promise<{ termStart: string | null; currentWeek: number; maxWeek: number; lessons: TimetableLesson[] }> {
+    const base = 'https://kb.chaoxing.com/curriculum/getMyLessons';
+    const seedRes = await this.request(base);
+    let seed: any;
+    try { seed = JSON.parse(seedRes.text); } catch { throw new ChaoxingError('课表接口返回格式异常'); }
+    if (seed?.result !== 1 && String(seed?.result) !== '1') throw new ChaoxingError(`课表接口返回失败：${seed?.msg || '未知错误'}`);
+    const cur = seed?.data?.curriculum || {};
+    const maxWeek = Math.min(60, Number(cur.maxWeek) || 25);
+    const currentWeek = Number(cur.currentWeek) || 1;
+    const all: TimetableLesson[] = [];
+    const seedParsed = parseCurriculum(seed, null);
+    all.push(...seedParsed.lessons);
+    for (let week = 1; week <= maxWeek; week++) {
+      const url = `${base}?week=${week}&curTime=${Date.now()}`;
+      const res = await this.request(url);
+      try {
+        const json = JSON.parse(res.text);
+        if (json?.result === 1 || String(json?.result) === '1') all.push(...parseCurriculum(json, week).lessons);
+      } catch { /* 单周失败不影响其他周 */ }
+    }
+    const termStartMs = Number(cur.firstWeekDate || cur.firstWeekDateReal || 0);
+    return {
+      termStart: termStartMs > 0 ? new Date(termStartMs).toISOString() : null,
+      currentWeek, maxWeek,
+      lessons: mergeTimetable(all),
+    };
+  }
+
+  async fetchActivities(course: ParsedCourse): Promise<Array<{ id: string; title: string; type: string; status: number; startAt: number; endAt: number; raw: any }>> {
+    const url = `https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist?fid=0&courseId=${encodeURIComponent(course.courseId)}&classId=${encodeURIComponent(course.classId)}&showNotStartedActive=0&_=${Date.now()}`;
+    const res = await this.request(url, { mobile: true });
+    try { return parseActiveList(JSON.parse(res.text)); } catch { return []; }
+  }
+
+  /** 返回当前用户近期可见的通知列表（页面结构变动时返回空，不影响其他同步）。 */
+  async fetchNotices(course: ParsedCourse): Promise<Array<{ id: string; title: string; url: string; publishedAt: string | null }>> {
+    const opened = await this.openCourse(course);
+    const q = new URLSearchParams({
+      courseId: course.courseId, classId: course.classId, ut: 's',
+      enc: opened.enc || course.enc || '', cpi: opened.cpi || course.cpi || '', openc: opened.openc || '',
+    });
+    const res = await this.request(`${WEB_API}/mooc-ans/schoolCourseInfo/getNotifyList?${q.toString()}`, {
+      headers: { Referer: opened.finalUrl, 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    const out: Array<{ id: string; title: string; url: string; publishedAt: string | null }> = [];
+    const seen = new Set<string>();
+    const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]{2,160}?)<\/a>/gi;
+    for (const m of res.text.matchAll(re)) {
+      const title = cleanText(m[2]);
+      const href = m[1];
+      if (!title || title.length < 3 || /查看|更多|返回|登录/.test(title)) continue;
+      if (!/notify|detail|info|view/i.test(href)) continue;
+      const url = new URL(href, `${WEB_API}/`).toString();
+      const key = `${title}:${url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: crypto.createHash('sha1').update(key).digest('hex').slice(0, 16), title, url, publishedAt: null });
+    }
+    return out.slice(0, 30);
+  }
+}
+
+export { UA_DESKTOP, UA_MOBILE };
+

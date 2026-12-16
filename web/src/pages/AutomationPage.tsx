@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleX, Cpu, ExternalLink,
+  Info, LoaderCircle, RotateCcw, Sparkles, TriangleAlert,
+} from 'lucide-react';
+import { get, post } from '../api';
+import { useApp } from '../context';
+import type { AutomationJob } from '../types';
+import { cx, formatDate, kindLabel } from '../utils';
+
+const STATUS_META: Record<string, { label: string; color: string; icon: typeof CircleDashed }> = {
+  queued: { label: '排队中', color: 'var(--muted)', icon: CircleDashed },
+  running: { label: '执行中', color: 'var(--blue)', icon: LoaderCircle },
+  completed: { label: '已完成', color: 'var(--green)', icon: CircleCheck },
+  manual_required: { label: '需要人工', color: 'var(--orange)', icon: TriangleAlert },
+  failed: { label: '失败', color: 'var(--orange)', icon: CircleX },
+  cancelled: { label: '已取消', color: 'var(--muted)', icon: CircleX },
+};
+
+export default function AutomationPage() {
+  const { refreshKey, bump, toast } = useApp();
+  const [jobs, setJobs] = useState<AutomationJob[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+
+  const load = useCallback(async () => {
+    try {
+      const data = await get<{ jobs: AutomationJob[] }>('/automation/jobs');
+      setJobs(data.jobs);
+    } catch { /* keep last */ } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { void load(); }, [load, refreshKey]);
+  useEffect(() => {
+    const timer = setInterval(() => { void load(); }, 3000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const stats = useMemo(() => {
+    const counts: Record<string, number> = { queued: 0, running: 0, completed: 0, manual_required: 0, failed: 0, cancelled: 0 };
+    for (const j of jobs) counts[j.status] = (counts[j.status] || 0) + 1;
+    return counts;
+  }, [jobs]);
+
+  const active = jobs.filter((j) => ['running', 'queued', 'failed', 'manual_required', 'cancelled'].includes(j.status));
+  const finished = jobs.filter((j) => j.status === 'completed').slice(0, 35);
+
+  const enqueueAll = async () => {
+    if (!window.confirm('将所有未完成的章节任务加入自动化队列？章节内的视频、文档、阅读、章节测验会依次处理；直播和需要手机验证的考试会转人工。')) return;
+    setBusy('all');
+    try {
+      const res = await post<{ queued: number }>('/automation/enqueue', { allChapters: true });
+      toast(res.queued ? `已加入 ${res.queued} 个章节任务` : '没有新的章节任务需要加入', 'success');
+      await load(); bump();
+    } catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const retryFromJob = async (job: AutomationJob) => {
+    if (!job.task_id) return;
+    setBusy(`retry-${job.id}`);
+    try { await post('/automation/enqueue', { taskId: job.task_id }); toast('已重新加入队列', 'success'); await load(); bump(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const cancelJob = async (job: AutomationJob) => {
+    try { await post(`/automation/jobs/${job.id}/cancel`); toast('已取消排队', 'success'); await load(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+  };
+
+  const toggleExpand = (id: number) => {
+    setExpanded((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>自动化流水线</h1>
+          <p>章节任务点、阅读、文档、视频与章节测验可以交给后台；答题需要先配置 AI 接口。遇到验证码、手机端限制或人脸验证时会停下来提醒你接管。</p>
+        </div>
+        <div className="page-head-actions">
+          <Link className="btn" to="/settings?tab=ai"><Sparkles size={15} /> AI 答题设置</Link>
+          <button className="btn btn-primary" onClick={() => void enqueueAll()} disabled={busy === 'all'}>
+            <Cpu size={15} /> {busy === 'all' ? '正在加入…' : '自动处理全部章节'}
+          </button>
+        </div>
+      </div>
+
+      <div className="info-banner">
+        <Info size={16} />
+        <div><b>它会怎么工作：</b>自动排程把任务分到可用时间；点击自动化后，后台按章节顺序处理阅读/文档/视频，并在检测到章节测验时调用 AI 作答提交。独立作业、考试、课堂签到等需要实时页面上下文的操作，若无法自动完成会以“需要人工”停在队列里，并保留原页面入口。</div>
+      </div>
+
+      <div className="auto-status-grid">
+        <div className="auto-status"><b style={{ color: 'var(--blue)' }}>{stats.running}</b><span>正在执行</span></div>
+        <div className="auto-status"><b>{stats.queued}</b><span>排队中</span></div>
+        <div className="auto-status"><b style={{ color: 'var(--green)' }}>{stats.completed}</b><span>已完成</span></div>
+        <div className="auto-status"><b style={{ color: 'var(--orange)' }}>{stats.manual_required}</b><span>需要人工</span></div>
+        <div className="auto-status"><b style={{ color: 'var(--orange)' }}>{stats.failed}</b><span>失败</span></div>
+      </div>
+
+      <div className="content-grid">
+        <div className="stack">
+          <section className="panel">
+            <div className="panel-head"><h3 className="panel-title">当前队列 <small>每 3 秒自动刷新</small></h3></div>
+            <div className="panel-body flush">
+              {loading ? (
+                <div className="loading-page" style={{ minHeight: 160 }}><LoaderCircle size={20} className="spin" /></div>
+              ) : active.length === 0 ? (
+                <div className="empty-state" style={{ padding: '35px 18px' }}>
+                  <div className="icon-wrap"><CircleCheck size={21} /></div>
+                  <h3>队列是空的</h3>
+                  <p>没有正在等待或需要接管的任务。可以在任务页对某一章点“自动”，或点右上角处理全部章节。</p>
+                </div>
+              ) : active.map((job) => {
+                const meta = STATUS_META[job.status] || STATUS_META.queued;
+                const Icon = meta.icon;
+                const open = expanded.has(job.id);
+                return (
+                  <div className="auto-item" key={job.id}>
+                    <div className="auto-item-top">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="auto-item-title">
+                          <span style={{ color: meta.color, verticalAlign: -3, marginRight: 6, display: 'inline-flex' }}><Icon size={15} className={job.status === 'running' ? 'spin' : ''} /></span>
+                          {job.title}
+                        </div>
+                        <div className="auto-message">{job.course_name ? `${job.course_name} · ` : ''}{job.task_kind ? `${kindLabel(job.task_kind)} · ` : ''}{job.message || meta.label}</div>
+                      </div>
+                      <span className="chip" style={{ color: meta.color }}>{meta.label}</span>
+                    </div>
+                    {(job.status === 'running' || job.progress > 0) && (
+                      <div className="auto-progress"><i style={{ width: `${job.status === 'completed' ? 100 : job.progress}%` }} /></div>
+                    )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 9, alignItems: 'center' }}>
+                      <button className="btn btn-link btn-sm" onClick={() => toggleExpand(job.id)}>{open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} {open ? '收起日志' : '查看日志'}</button>
+                      {job.status === 'queued' && <button className="btn btn-sm" onClick={() => void cancelJob(job)}><CircleX size={13} /> 取消</button>}
+                      {['manual_required', 'failed', 'cancelled'].includes(job.status) && job.task_id && <button className="btn btn-sm" onClick={() => void retryFromJob(job)} disabled={busy === `retry-${job.id}`}><RotateCcw size={13} /> 重新处理</button>}
+                      {job.task_url && <a className="btn btn-sm btn-soft" href={job.task_url} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 去学习通</a>}
+                      <span className="section-kicker" style={{ marginLeft: 'auto' }}>#{job.id}{job.finished_at ? ` · ${formatDate(job.finished_at, 'M月D日 HH:mm')}` : ''}</span>
+                    </div>
+                    {open && <div className="auto-log">{job.log || '暂时没有日志。'}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head"><h3 className="panel-title">最近完成 <small>{stats.completed} 项</small></h3></div>
+            <div className="panel-body flush">
+              {finished.length === 0 ? <div className="empty-state" style={{ padding: '25px 18px' }}><p>完成的任务会记录在这里。</p></div> : finished.map((job) => (
+                <div className="auto-item" key={job.id}>
+                  <div className="auto-item-top">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="auto-item-title" style={{ color: 'var(--muted)' }}><CircleCheck size={15} color="var(--green)" style={{ verticalAlign: -3, marginRight: 6 }} />{job.title}</div>
+                      <div className="auto-message">{job.course_name || '学习通'} · {formatDate(job.finished_at, 'M月D日 HH:mm')}</div>
+                    </div>
+                    {job.log && <button className="btn btn-link btn-sm" onClick={() => toggleExpand(job.id)}>{expanded.has(job.id) ? '收起' : '日志'}</button>}
+                  </div>
+                  {expanded.has(job.id) && <div className="auto-log">{job.log}</div>}
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <div className="stack">
+          <section className="panel">
+            <div className="panel-head"><h3 className="panel-title">自动化能做什么</h3></div>
+            <div className="panel-body">
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节视频 / 音频</div><div className="agenda-item-sub">取视频状态并上报学习进度</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">文档与阅读任务</div><div className="agenda-item-sub">调用学习通任务点接口并确认完成状态</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节测验</div><div className="agenda-item-sub">解析题目 → AI 作答 → 提交并确认</div></div></div>
+              <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">验证码、手机端考试、人脸核验、独立作业提交、实时签到等</div></div></div>
+            </div>
+          </section>
+          <section className="panel">
+            <div className="panel-head"><h3 className="panel-title">运行提示</h3></div>
+            <div className="panel-body">
+              <div className="drawer-note">同一时间只处理一个章节，避免触发学习通风控。完成后的任务会自动从待办中消失，并触发日程重排。</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+

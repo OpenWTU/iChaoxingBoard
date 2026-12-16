@@ -1,0 +1,71 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowUpRight, BookOpen, GraduationCap } from 'lucide-react';
+import { get } from '../api';
+import { useApp } from '../context';
+import type { Course } from '../types';
+import { formatDate, percent } from '../utils';
+
+export default function CoursesPage() {
+  const { refreshKey } = useApp();
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    setLoading(true); setError('');
+    get<{ courses: Course[] }>('/courses').then((d) => setCourses(d.courses)).catch((e) => setError(e.message)).finally(() => setLoading(false));
+  }, []);
+  useEffect(() => { load(); }, [load, refreshKey]);
+
+  const totalPending = useMemo(() => courses.reduce((sum, c) => sum + (c.pending_count || 0), 0), [courses]);
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>课程</h1>
+          <p>每门课的完成进度、待办任务和下一场截止都放在这里。点开能看到章节任务与课程表。</p>
+        </div>
+        <div className="page-head-actions">
+          <span className="chip blue"><BookOpen size={13} /> {courses.length} 门课程</span>
+          <span className="chip amber"><GraduationCap size={13} /> {totalPending} 项待办</span>
+        </div>
+      </div>
+      {error && <div className="inline-error"><span>课程读取失败：{error}</span><button className="btn btn-sm" onClick={load}>重试</button></div>}
+      {loading ? (
+        <div className="course-grid">{[0, 1, 2, 3].map((i) => <div className="skeleton" key={i} style={{ height: 190, borderRadius: 18 }} />)}</div>
+      ) : courses.length === 0 ? (
+        <div className="panel"><div className="empty-state"><div className="icon-wrap"><BookOpen size={21} /></div><h3>还没有课程</h3><p>同步一次学习通，课程会出现在这里。</p></div></div>
+      ) : (
+        <div className="course-grid">
+          {courses.map((c) => {
+            const pct = Math.round(Math.max(0, Math.min(1, c.progress)) * 100);
+            return (
+              <Link key={c.id} to={`/courses/${encodeURIComponent(c.id)}`} className="course-card" style={{ '--course-color': c.color, '--pct': `${pct}%` } as React.CSSProperties}>
+                <div className="course-card-top">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="course-name">{c.name}</div>
+                    <div className="course-teacher">{c.teacher || '教师未标注'}</div>
+                  </div>
+                  <div className="ring"><span>{pct}%</span></div>
+                </div>
+                <div className="course-foot">
+                  <div className="course-counts">
+                    <div><b>{c.pending_count ?? 0}</b><span>待办</span></div>
+                    <div><b>{c.task_done}/{c.task_total}</b><span>章节完成</span></div>
+                  </div>
+                  <div className="course-next">
+                    {c.next_deadline ? `最近截止 ${formatDate(c.next_deadline, 'M月D日 HH:mm')}` : '暂无近期截止'}
+                    <ArrowUpRight size={13} style={{ display: 'block', marginLeft: 'auto', marginTop: 4 }} />
+                  </div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+

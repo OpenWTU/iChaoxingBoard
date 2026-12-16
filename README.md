@@ -1,0 +1,201 @@
+# 课序 · 学习通学习面板
+
+一个本地优先的学习通（超星）学习工作台：把**作业、考试、章节任务点、课程进度、课表、课堂活动、通知**收进同一个今日视图、任务收件箱和月历，自动排学习时段并动态重排，支持多通道截止提醒与章节任务自动化。
+
+项目参考并吸收了 [ICPC Workbench](https://github.com/ZF3373/icpc-workbench) 的今日/计划/日历/同步可观测性思路，以及 [chaoxing-fanya](https://github.com/ymylive/chaoxing-fanya) 的学习通会话、章节任务、视频/文档/阅读/章节测验处理；同时参考了 [chaoxing-todo-dashboard](https://github.com/liulvyuan/chaoxing-todo-dashboard)、[chaoxing-homework-hub](https://github.com/shiliu153/chaoxing-homework-hub) 与 [chaoxing-list](https://github.com/Cooanyh/chaoxing-list) 对学习通作业、考试、课表、通知和课堂活动接口的整理。
+
+## 现在能做什么
+
+| 区域 | 能力 |
+| --- | --- |
+| 今日 | 今天的主线任务、五格概览、今日时间线（学习块 + 课表 + 截止）、接下来截止、任务构成、最近完成 |
+| 任务收件箱 | 作业 / 考试 / 章节任务 / 活动 / 通知统一列表；按已逾期 / 今天 / 明天 / 接下来 / 灵活安排分组；搜索、课程筛选、排序、置顶、忽略、完成、添加手动待办 |
+| 日程 | 月历显示任务截止、学习时段、有课标记；选中日期的课堂/截止/学习块议程；手动添加时间块；修改可用时间后自动重排 |
+| 课程 | 每门课的章节完成度、待办数、最近截止；课程详情里的任务列表与上课时间 |
+| 自动化 | 队列、进度、实时日志、失败/需人工状态、一键处理全部章节；章节内阅读/文档/音频视频/章节测验依次处理 |
+| 设置 | 学习通账号与同步频率、每周可用时间、AI 答题接口、Webhook/企业微信/Server酱/Qmsg/邮箱/桌面通知、浏览器通知、提醒时间点 |
+
+### 数据同步来源
+
+- 课程列表：`mooc1-api.chaoxing.com/mycourse/backclazzdata`
+- 作业：新版作业中心 `mooc1-api.chaoxing.com/work/stu-work`，详情页补齐截止时间
+- 考试：新版考试中心 `mooc1-api.chaoxing.com/exam-ans/exam/phone/examcode`，详情页解析开始/截止时间
+- 章节任务点与课程进度：`mooc2-ans` 课程章节页 + `knowledge/cards`
+- 课表：`kb.chaoxing.com/curriculum/getMyLessons` 逐周合并
+- 课堂活动：`mobilelearn.chaoxing.com/v2/apis/active/student/activelist`
+- 课程通知：课程通知列表接口（响应结构变化时不会阻塞其他同步）
+
+同步会带限速（请求最小间隔 320ms）、失败退避、单次只跑一轮的并发锁、后台自愈。每次同步写入 `sync_runs`，保留统计和错误信息。
+
+### 自动排程
+
+- 规则引擎先按截止时间紧迫度、类型权重、置顶、预计用时排序，再填进每天可用时间窗口。
+- 避开学习通课表（按教学周和星期匹配）、已锁定的手动时间块与当前已过去的时间。
+- 同一时段不会重复安排；作业/考试临近截止时优先占用最近的可用时间。
+- 每次新增、完成、改期任务或同步新任务后，自动删除**未来未锁定的自动学习块**并重生成，保留已手动锁定/已完成的块。
+- 每天最多学习分钟数、块长度、间隔、规划视野、每周可用时间、自动重排开关都可以在设置中调整。
+- “规则 + 可选 AI”：当前规则引擎可独立工作；AI 接口用于章节测验作答（也可扩展为排程优化）。
+
+### 自动化覆盖范围
+
+**已实现的自动处理**
+
+- 章节任务点：
+  - 阅读任务：`readv2`
+  - 文档任务：`job/document`
+  - 视频/音频：获取视频状态、上报进度并按结果确认
+  - 直播任务：直播时长上报
+  - 章节测验：解析题目 → 调用配置的 OpenAI 兼容 AI 接口作答 → 提交 → 回查章节是否完成
+- 章节测验会解码超星 `cxSecretStyle` 临时字体（内置纯 Node 的 TrueType `glyf` 解析与哈希映射表），否则题干会被替换成错字。
+- 已提交且只显示答案的测验、需要验证码/人脸/手机客户端的考试或作业、实时课堂签到，后台会明确标记为**需要人工**，不会随机填答案，也不会假装成功。
+
+**当前不会代替你执行的动作**
+
+- 独立作业（`work/stu-work`）的自动作答提交和正式考试自动作答：这些页面通常是移动端分步作答、带令牌/设备/人脸限制；面板已同步任务、截止与入口，并支持一键跳转，在自动化队列中会转人工。
+- 课堂签到：当前会同步为任务并提醒，保留学习通入口；自动签到需要实时活动令牌与人脸/位置校验，交给人工更稳妥。
+- 不提供“自动完成已提交/已批阅任务”的绕过；已提交记录只做展示与提醒。
+
+> 建议先配置 AI 答题接口再跑“自动处理全部章节”，并在自动化页查看每次任务的日志和回查结果。
+
+### 提醒
+
+- 默认提前 72h / 24h / 3h / 1h 各一次；可在设置里勾选组合。
+- 逾期后只提醒一次；起止型任务与学习块开始前 10 分钟提醒。
+- 每日 08:00–08:20 之间发送一次今日摘要（有未完成任务时）。
+- 通道：面板内通知、浏览器系统通知（需授权且页面打开）、Linux 桌面 `notify-send`、企业微信群机器人、Server酱（微信）、Qmsg（QQ）、SMTP 邮箱、通用 Webhook。
+- 去重记录在 `reminder_deliveries`，同一任务同一提醒点不会重复轰炸。
+
+## 快速开始
+
+环境要求：Node.js ≥ 22.16（使用内置 `node:sqlite`，本项目实测 Node 26.13.1）；npm。
+
+```bash
+cd .
+./start.sh
+# 浏览器打开 http://127.0.0.1:8787
+```
+
+或手动：
+
+```bash
+npm install
+npm run build
+npm run start -w server
+```
+
+开发模式（后端 8787 + Vite 5173 热更新）：
+
+```bash
+npm run dev
+```
+
+首次打开是连接页：输入学习通账号/密码，或粘贴已登录浏览器的 Cookie。登录成功后面板会立即同步一次，通常需要 20–40 秒（课表按周拉取、作业逐条补截止时间）。  
+后续 Cookie 失效时，后台会用加密保存的账号密码自动续期；若遇到验证码或二次验证，会在界面提示重新登录。
+
+### 数据与凭据位置
+
+```
+data/
+  study.db         SQLite：课程、任务、课表、学习块、同步记录、通知、自动化任务
+  vault.enc        AES-256-GCM 加密凭据库（学习通账号/密码、Cookie、AI Key、通知密钥）
+  .master.key      本机主密钥（0600），仅用于解开 vault.enc
+  study.db-wal/shm SQLite WAL
+```
+
+- 所有数据只存在本机，默认监听 `127.0.0.1:8787`，不暴露局域网。
+- 学习通密码只用于登录与续期；保存时与 Cookie/密钥一起放在 `vault.enc`，不写日志，不从接口返回原文。
+- 设置页只会显示“是否已配置”，不会回显密钥。
+- 账号密码登录可能遇到验证码/滑块；这时改用“Cookie 登录”即可，Cookie 导入后同样支持加密保存与会话校验。
+- `.gitignore` 排除了 `data/` 与 `.env`，不要把 `vault.enc`/`.master.key` 提交进版本库。
+
+## 结构
+
+```
+server/
+  src/
+    index.ts             Express 服务、静态资源、后台定时任务
+    routes.ts            REST API
+    db.ts                SQLite schema + 访问辅助
+    vault.ts             本机加密凭据库
+    time.ts              Asia/Shanghai 日期与截止时间工具
+    chaoxing/
+      client.ts          CookieJar、登录、课程/作业/考试/课表/活动/通知请求
+      parsers.ts         课程、章节、任务点 mArg、作业/考试、课表、活动解析
+      fontDecoder.ts     超星测验字体 TrueType glyf 哈希解密
+      data/font_map_table.json
+    services/
+      session.ts         会话复用、密码续期、Cookie 管理
+      sync.ts            全量同步与账号切换清理
+      planner.ts         自动排程与动态重排
+      reminders.ts       截止提醒扫描与去重
+      notifier.ts        面板/桌面/企业微信/Server酱/Qmsg/邮箱/Webhook
+      automation.ts      章节任务自动化队列、视频/文档/阅读/直播/测验
+    tests/               解析、排程、测验回查单测
+web/
+  src/
+    pages/               Today / Tasks / Calendar / Courses / Automation / Settings / Connect
+    components/          Layout、TaskRow、TaskDrawer、NewTaskModal
+    styles.css           课序的纸面工作台视觉系统（支持深色与移动端）
+```
+
+技术栈：Node.js 26 + TypeScript + Express + `node:sqlite`；React 19 + Vite 7 + Day.js + Lucide Icons；无 ORM、无额外运行时服务。
+
+## API 速查
+
+```
+GET    /api/health
+GET    /api/account
+POST   /api/account/login           { username, password }
+POST   /api/account/cookie          { cookie }
+POST   /api/account/logout
+POST   /api/sync?wait=1             等待完成 / 不带 wait 时后台执行
+GET    /api/sync/status
+GET    /api/dashboard
+GET    /api/tasks?status=&kind=&courseId=&q=
+POST   /api/tasks                   手动待办
+PATCH  /api/tasks/:id               { completed, ignored, pinned, priority, estimated_minutes, deadline }
+GET    /api/tasks/:id
+GET    /api/courses                 /api/courses/:id
+GET    /api/timetable
+GET    /api/calendar?month=YYYY-MM
+GET    /api/blocks?from=&to=
+POST   /api/blocks                  手动时间块
+PATCH  /api/blocks/:id              { status, locked, start_at, end_at }
+GET    /api/planner
+PUT    /api/planner/settings
+POST   /api/planner/run
+GET    /api/automation/jobs
+POST   /api/automation/enqueue      { taskId } 或 { allChapters: true }
+POST   /api/automation/jobs/:id/cancel
+GET    /api/notifications
+POST   /api/notifications/read      { all: true } 或 { ids: [...] }
+POST   /api/notifications/test
+GET    /api/settings
+PATCH  /api/settings/ai
+PATCH  /api/settings/notifications
+PATCH  /api/settings/general
+```
+
+## 测试
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+当前单测覆盖解析器、字体加密测验的题型识别/已提交保护、自动排程（截止优先、手动锁定块保留、重排去重）。真实同步与详情解析已用当前学习通账号做过只读联调；**未对账号执行批量自动提交**，请在配置 AI 后自行在自动化页启动。
+
+## 后续上服务器
+
+面板默认只监听 `127.0.0.1`。要远程访问时建议：
+
+1. `HOST=127.0.0.1 PORT=8787`，前面加 Nginx/Caddy HTTPS 反向代理与登录认证（此项目当前没有内置对外用户体系）。
+2. 用 systemd 管理 `npm run start -w server`，`Environment=STUDY_DATA_DIR=/var/lib/study-dashboard`。
+3. 定期备份 `study.db`、`vault.enc`、`.master.key`；密钥与加密库分开存放。
+4. 不要直接公开 `8787`，因为面板里包含学习通任务与已配置的推送通道。
+
+## 许可与致谢
+
+项目以 GPL-3.0 兼容方式发布，许可证见 [LICENSE](./LICENSE)。界面与工作台结构受到 ICPC Workbench 启发；学习通登录/章节/自动学习相关接口与字体映射表来自 chaoxing-fanya（GPL-3.0）及其上游项目；作业、考试、课表、通知、课堂活动接口实现参考了上面列出的开源项目。使用前请遵守所在学校与学习通平台的使用规则，账号凭据与风险由使用者自行保管。
+

@@ -1,0 +1,138 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  CalendarClock, Check, Cpu, ExternalLink, LoaderCircle, Pin, X, EyeOff,
+} from 'lucide-react';
+import type { AutomationJob, Task, TimeBlock } from '../types';
+import { get, patch, post } from '../api';
+import { useApp } from '../context';
+import { countdownLabel, cx, formatDate, formatFull, kindClass, kindLabel, localTime } from '../utils';
+
+interface DetailData { task: Task; blocks: TimeBlock[]; jobs: AutomationJob[]; }
+
+export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClose: () => void }) {
+  const { bump, toast } = useApp();
+  const [data, setData] = useState<DetailData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+
+  const load = useCallback(() => {
+    setLoading(true);
+    get<DetailData>(`/tasks/${encodeURIComponent(taskId)}`).then(setData).catch((e) => toast(e.message, 'error')).finally(() => setLoading(false));
+  }, [taskId, toast]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const update = async (body: Record<string, unknown>, message: string) => {
+    setBusy('update');
+    try { await patch(`/tasks/${encodeURIComponent(taskId)}`, body); toast(message, 'success'); load(); bump(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const enqueue = async () => {
+    setBusy('auto');
+    try { await post('/automation/enqueue', { taskId }); toast('已加入自动化队列', 'success'); load(); bump(); }
+    catch (e) { toast((e as Error).message, 'error'); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <div className="overlay" onClick={onClose} role="presentation">
+      <aside className="drawer" onClick={(e) => e.stopPropagation()} aria-label="任务详情">
+        <div className="drawer-head">
+          <div style={{ minWidth: 0 }}>
+            <span className={cx('kind-badge', data && kindClass(data.task.kind))}>{data ? kindLabel(data.task.kind) : '任务'}</span>
+            <h2 className="drawer-title">{data?.task.title || '读取中…'}</h2>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="关闭"><X size={18} /></button>
+        </div>
+        <div className="drawer-body">
+          {loading && !data ? (
+            <div className="loading-page" style={{ minHeight: 160 }}><LoaderCircle size={20} className="spin" /></div>
+          ) : data ? (
+            <>
+              <div className="drawer-facts">
+                <div className="fact"><span>所属课程</span><b>{data.task.course_name || '未关联课程'}</b></div>
+                <div className="fact"><span>来源状态</span><b>{data.task.status || (data.task.kind === 'todo' ? '手动待办' : '—')}</b></div>
+                <div className="fact"><span>截止时间</span><b>{formatFull(data.task.deadline)}</b></div>
+                <div className="fact"><span>距离现在</span><b className={data.task.overdue ? 'text-urgent' : ''}>{countdownLabel(data.task.deadline, Boolean(data.task.completed))}</b></div>
+                <div className="fact"><span>预计用时</span><b>{data.task.estimated_minutes || 45} 分钟</b></div>
+                <div className="fact"><span>上次同步</span><b>{formatDate(data.task.synced_at, 'M月D日 HH:mm')}</b></div>
+              </div>
+              {data.task.description && (
+                <div>
+                  <div className="drawer-section-title">说明</div>
+                  <div className="drawer-note">{data.task.description}</div>
+                </div>
+              )}
+              <div>
+                <div className="drawer-section-title">已安排的学习时段</div>
+                {data.blocks.filter((b) => b.status !== 'cancelled').length === 0 ? (
+                  <div className="drawer-note">还没有安排具体时段。可以运行自动排程，或在日程页手动添加。</div>
+                ) : data.blocks.filter((b) => b.status !== 'cancelled').map((b) => (
+                  <div key={b.id} className="agenda-item">
+                    <span className="agenda-time">{localTime(b.start_at)}</span>
+                    <div>
+                      <div className="agenda-item-title">{formatDate(b.start_at, 'M月D日')} · {b.minutes} 分钟</div>
+                      <div className="agenda-item-sub">{b.status === 'done' ? '已完成' : b.source === 'auto' ? '自动排程' : '手动安排'}{b.explanation ? ` · ${b.explanation}` : ''}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {data.jobs.length > 0 && (
+                <div>
+                  <div className="drawer-section-title">自动化记录</div>
+                  {data.jobs.map((j) => (
+                    <div key={j.id} className="agenda-item">
+                      <span className="agenda-time" style={{ width: 58 }}>#{j.id}</span>
+                      <div>
+                        <div className="agenda-item-title">{statusText(j.status)} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>· {j.progress}%</span></div>
+                        <div className="agenda-item-sub">{j.message || '—'}{j.finished_at ? ` · ${formatDate(j.finished_at, 'M月D日 HH:mm')}` : ''}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="empty-state"><p>任务不存在或已被删除。</p></div>
+          )}
+        </div>
+        {data && (
+          <div className="drawer-foot">
+            {data.task.url || data.task.detail_url ? (
+              <a className="btn btn-primary btn-sm" href={data.task.url || data.task.detail_url} target="_blank" rel="noreferrer">
+                <ExternalLink size={14} /> 去学习通处理
+              </a>
+            ) : null}
+            {!data.task.completed && (
+              <button className="btn btn-soft btn-sm" disabled={busy !== ''} onClick={() => void update({ completed: true }, '已标记完成')}>
+                <Check size={14} /> 标记完成
+              </button>
+            )}
+            {(data.task.kind === 'chapter' || data.task.kind === 'homework' || data.task.kind === 'exam') && !data.task.completed && (
+              <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
+                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : '加入自动处理'}
+              </button>
+            )}
+            <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ pinned: !data.task.pinned }, data.task.pinned ? '已取消置顶' : '已置顶')}>
+              <Pin size={14} /> {data.task.pinned ? '取消置顶' : '置顶'}
+            </button>
+            <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ ignored: !data.task.ignored }, data.task.ignored ? '已恢复任务' : '已忽略')}>
+              <EyeOff size={14} /> {data.task.ignored ? '恢复' : '忽略'}
+            </button>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+function statusText(status: string): string {
+  const map: Record<string, string> = {
+    queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', manual_required: '需要人工处理',
+    cancelled: '已取消',
+  };
+  return map[status] || status;
+}
+

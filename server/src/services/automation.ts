@@ -1,0 +1,432 @@
+import crypto from 'node:crypto';
+import { all, get, run, logActivity } from '../db.ts';
+import type { CourseRow, TaskRow } from '../types.ts';
+import { getChaoxingClient } from './session.ts';
+import { ChaoxingClient } from '../chaoxing/client.ts';
+import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
+import { cleanText, parseDeadline } from '../chaoxing/parsers.ts';
+import { decodeFontText } from '../chaoxing/fontDecoder.ts';
+import * as cheerio from 'cheerio';
+import { vault } from '../vault.ts';
+import { nowIso } from '../time.ts';
+import { notifyInApp } from './notifier.ts';
+import { buildAutoPlan } from './planner.ts';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+class ManualRequired extends Error {
+  constructor(message: string) { super(message); this.name = 'ManualRequired'; }
+}
+
+interface AiConfig { enabled?: boolean; endpoint?: string; apiKey?: string; model?: string }
+
+export interface AutomationJob {
+  id: number; task_id: string | null; kind: string; title: string; status: string;
+  progress: number; message: string; log: string; created_at: string; started_at: string | null; finished_at: string | null;
+}
+
+let workerTimer: NodeJS.Timeout | null = null;
+let working = false;
+
+export function enqueueTask(taskId: string, kind = 'chapter', title?: string): number {
+  const task = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', taskId);
+  const result = run(
+    'INSERT INTO automation_jobs(task_id, kind, title, status, message, log, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    taskId, kind, title || task?.title || '自动处理任务', 'queued', '等待执行', '', nowIso(),
+  );
+  kickAutomationWorker();
+  return Number(result.lastInsertRowid);
+}
+
+export function enqueueAllChapters(): number {
+  const tasks = all<TaskRow>("SELECT * FROM tasks WHERE kind = 'chapter' AND active = 1 AND completed = 0 AND ignored = 0");
+  let count = 0;
+  for (const task of tasks) {
+    const existing = get<{ id: number }>("SELECT id FROM automation_jobs WHERE task_id = ? AND status IN ('queued','running')", task.id);
+    if (existing) continue;
+    run('INSERT INTO automation_jobs(task_id, kind, title, status, message, log, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      task.id, 'chapter', task.title, 'queued', '等待执行', '', nowIso());
+    count++;
+  }
+  kickAutomationWorker();
+  return count;
+}
+
+function appendLog(jobId: number, line: string): void {
+  const job = get<AutomationJob>('SELECT * FROM automation_jobs WHERE id = ?', jobId);
+  if (!job) return;
+  const log = `${job.log || ''}${job.log ? '\n' : ''}[${new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}] ${line}`;
+  run('UPDATE automation_jobs SET log = ?, message = ? WHERE id = ?', log.slice(-20000), line.slice(0, 180), jobId);
+}
+
+function jobProgress(jobId: number, progress: number): void {
+  run('UPDATE automation_jobs SET progress = ? WHERE id = ?', Math.max(0, Math.min(100, Math.round(progress))), jobId);
+}
+
+function courseToParsed(course: CourseRow): ParsedCourse {
+  return { courseId: course.source_id, classId: course.class_id, name: course.name, teacher: course.teacher, cpi: course.cpi, enc: course.enc, coverUrl: course.cover_url };
+}
+
+function getVideoHeaders(video: boolean): Record<string, string> {
+  return {
+    Referer: 'https://mooc1.chaoxing.com/ananas/modules/video/index.html',
+    Origin: 'https://mooc1.chaoxing.com',
+    ...(video ? {} : {}),
+  };
+}
+
+function md5(text: string): string { return crypto.createHash('md5').update(text).digest('hex'); }
+
+async function processVideo(client: ChaoxingClient, course: CourseRow, job: ChapterJob, jobId: number): Promise<void> {
+  if (!job.objectid) throw new ManualRequired('视频任务缺少 objectid');
+  const fid = client.jar.get('fid') || '';
+  const infoRes = await client.request(`https://mooc1.chaoxing.com/ananas/status/${job.objectid}?k=${encodeURIComponent(fid)}&flag=normal`, { headers: getVideoHeaders(true) });
+  let info: any;
+  try { info = JSON.parse(infoRes.text); } catch { throw new ManualRequired('视频状态接口返回异常'); }
+  if (info.status !== 'success') throw new ManualRequired(`视频状态不可用：${info.status || '未知'}`);
+  const duration = Math.max(1, Number(info.duration) || 0);
+  let dtoken = String(info.dtoken || '');
+  let playTime = Math.min(duration, Math.floor(Number((job.raw as any)?.playTime || 0) / 1000));
+  const cpi = course.cpi || '';
+  const otherInfo = job.otherinfo || String((job.raw as any)?.otherInfo || '');
+  const dtype = job.type === 'audio' ? 'Audio' : 'Video';
+  const logProgress = async (seconds: number, _dtype = dtype): Promise<boolean> => {
+    const uid = client.uid;
+    const enc = md5(`[${course.class_id}][${uid}][${job.jobid}][${job.objectid}][${seconds * 1000}][d_yHJ!$pdA~5][${duration * 1000}][0_${duration}]`);
+    const params = new URLSearchParams({
+      clazzId: course.class_id, playingTime: String(seconds), duration: String(duration),
+      clipTime: `0_${duration}`, objectId: String(job.objectid), otherInfo,
+      courseId: course.source_id, jobid: String(job.jobid), userid: uid, isdrag: '3', view: 'pc',
+      enc, dtype, rt: '1', _t: String(Date.now()),
+    });
+    const res = await client.request(`https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/${encodeURIComponent(cpi)}/${encodeURIComponent(dtoken)}?${params.toString()}`, { headers: getVideoHeaders(true) });
+    try {
+      const json = JSON.parse(res.text);
+      return Boolean(json.isPassed || json.pass === true);
+    } catch { return false; }
+  };
+  // 先尝试直接上报完整时长，很多任务会立即通过
+  if (await logProgress(duration)) return;
+  const speed = 2;
+  const reportEvery = 45;
+  let waited = 0;
+  while (playTime < duration) {
+    playTime = Math.min(duration, playTime + reportEvery);
+    jobProgress(jobId, 20 + Math.floor((playTime / duration) * 75));
+    if (await logProgress(playTime)) return;
+    waited += reportEvery;
+    if (waited > 30 * 60 && playTime < duration) {
+      // 视频通常能一次通过；服务端拒绝直接完成后，退回真实时间模拟会让任务占用数小时。
+      throw new ManualRequired('视频服务端未确认完成，已停止本次自动学习，稍后重试或手动播放');
+    }
+    await sleep(Math.min(15_000, Math.max(1500, (reportEvery * 1000) / speed)));
+  }
+  if (!(await logProgress(duration))) throw new ManualRequired('视频进度上报后仍未通过');
+}
+
+async function processDocument(client: ChaoxingClient, course: CourseRow, job: ChapterJob): Promise<void> {
+  const m = (job.otherinfo || '').match(/nodeId_(.*?)-/);
+  const knowledgeId = m?.[1] || '';
+  const params = new URLSearchParams({
+    jobid: job.jobid, knowledgeid: knowledgeId, courseid: course.source_id,
+    clazzid: course.class_id, jtoken: job.jtoken || '', _dc: String(Date.now()),
+  });
+  const res = await client.request(`https://mooc1.chaoxing.com/ananas/job/document?${params.toString()}`);
+  if (res.status >= 400) throw new ManualRequired(`文档任务提交失败（HTTP ${res.status}）`);
+}
+
+async function processRead(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>): Promise<void> {
+  const params = new URLSearchParams({
+    jobid: job.jobid, knowledgeid: String(defaults.knowledgeid || ''),
+    jtoken: job.jtoken || '', courseid: course.source_id, clazzid: course.class_id,
+  });
+  const res = await client.request(`https://mooc1.chaoxing.com/ananas/job/readv2?${params.toString()}`);
+  if (res.status >= 400) throw new ManualRequired(`阅读任务提交失败（HTTP ${res.status}）`);
+}
+
+async function processLive(client: ChaoxingClient, course: CourseRow, job: ChapterJob): Promise<void> {
+  const prop = (job.raw as any)?.property || {};
+  const streamName = prop.streamName || '';
+  const vdoid = prop.vdoid || '';
+  if (!streamName || !vdoid || !client.uid) throw new ManualRequired('直播任务参数不完整');
+  const url = `https://zhibo.chaoxing.com/saveTimePc?streamName=${encodeURIComponent(streamName)}&vdoid=${encodeURIComponent(vdoid)}&userId=${encodeURIComponent(client.uid)}&isStart=0&t=${Date.now()}&courseId=${encodeURIComponent(course.source_id)}`;
+  const res = await client.request(url, { headers: { Referer: 'https://mooc1.chaoxing.com/ananas/modules/live/index.html?v=2022-1214-1139' } });
+  if (res.text.trim() !== '@success') throw new ManualRequired('直播时长提交未确认，请手动确认直播状态');
+}
+
+interface ParsedQuestion {
+  id: string; type: 'single' | 'multiple' | 'judgement' | 'completion' | 'shortanswer' | 'unknown';
+  title: string; options: string[];
+}
+
+export function parseQuizQuestions(html: string): { form: Record<string, string>; questions: ParsedQuestion[]; answers: Record<string, string> } {
+  const $ = cheerio.load(html);
+  const hasSecretFont = /id=["']cxSecretStyle["']/i.test(html);
+  const decode = (value: string) => hasSecretFont ? decodeFontText(html, value).text : value;
+  const form = $('form').first();
+  if (!form.length) throw new ManualRequired('未找到答题表单');
+
+  // 已提交的测验页会直接展示“我的答案 / 正确答案 / 得分”，此时不再重复提交。
+  const reviewAnswers = form.find('.correctAnswerBx .answerCon, .myAnswerBx .answerCon')
+    .filter((_, el) => cleanText($(el).text()).length > 0).length;
+  if (reviewAnswers > 0) {
+    throw new ManualRequired('该测验已提交并显示答案，学习通不允许在这里重复提交；请在原页面查看成绩或等待教师开放重做');
+  }
+
+  const fields: Record<string, string> = {};
+  form.find('input[name]').each((_, el) => {
+    const name = $(el).attr('name') || '';
+    if (name && !name.includes('answer')) fields[name] = $(el).attr('value') || '';
+  });
+  const answers: Record<string, string> = {};
+  const questions: ParsedQuestion[] = [];
+  const typeMap: Record<string, ParsedQuestion['type']> = { '0': 'single', '1': 'multiple', '2': 'completion', '3': 'judgement', '4': 'shortanswer' };
+  const typeToCode: Record<string, string> = { single: '0', multiple: '1', completion: '2', judgement: '3', shortanswer: '4', unknown: '' };
+  const detectType = (label: string, classText: string, code: string): ParsedQuestion['type'] => {
+    if (/多选/.test(label)) return 'multiple';
+    if (/单选/.test(label)) return 'single';
+    if (/判断/.test(label)) return 'judgement';
+    if (/填空/.test(label)) return 'completion';
+    if (/简答|问答|程序题|编程题/.test(label)) return 'shortanswer';
+    if (typeMap[code]) return typeMap[code];
+    if (/ans-[a-z]+/.test(classText)) return 'single';
+    return 'unknown';
+  };
+
+  let nodes = form.find('div.TiMu.singleQuesId') as ReturnType<typeof form.find>;
+  if (!nodes.length) nodes = form.find('div.singleQuesId') as ReturnType<typeof form.find>;
+  nodes.each((_, el) => {
+    const node = $(el);
+    const isNewLayout = node.hasClass('TiMu');
+    const id = node.attr('data') || node.find('.TiMu').attr('data') || '';
+    let typeCode = isNewLayout ? '' : (node.find('div.TiMu').attr('data') || '');
+    const titleEl = node.find('div.Zy_TItle').first();
+    const label = decode(cleanText(titleEl.find('.colorShallow, .newZy_TItle').first().text()));
+    if (!isNewLayout && !typeCode) typeCode = node.find('div.TiMu').attr('data') || '';
+    const title = decode(cleanText(titleEl.text()));
+    const type = detectType(label || title, String(node.attr('class') || ''), typeCode);
+    if (!typeCode) typeCode = typeToCode[type] || '';
+    const options: string[] = [];
+    node.find('ul li').each((__, li) => {
+      const t = decode(cleanText($(li).attr('aria-label') || $(li).text()));
+      if (t) options.push(t);
+    });
+    options.sort();
+    if (!id) return;
+    questions.push({ id, type, title, options });
+    node.find('input[name*="answer"], textarea[name*="answer"], select[name*="answer"]').each((__, input) => {
+      const name = $(input).attr('name') || '';
+      if (name.includes(id) && !(name in answers)) answers[name] = $(input).attr('value') || '';
+    });
+    if (typeCode) answers[`answertype${id}`] = typeCode;
+    if (!(`answer${id}` in answers)) answers[`answer${id}`] = '';
+  });
+  fields.answerwqbid = questions.map((q) => `${q.id},`).join('');
+  return { form: fields, questions, answers };
+}
+
+async function askAi(questions: ParsedQuestion[]): Promise<Record<string, string>> {
+  const cfg = vault.get<AiConfig>('ai', {});
+  if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('章节测验需要 AI 答题，但尚未配置 AI 接口');
+  const endpoint = cfg.endpoint.replace(/\/+$/, '');
+  const payload = {
+    model: cfg.model || 'deepseek-chat',
+    temperature: 0.1,
+    messages: [
+      { role: 'system', content: '你是学习通课程测验助手。只输出 JSON 数组，不要 markdown。每个元素为 {"id":"题目id","answer":"答案"}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。' },
+      { role: 'user', content: JSON.stringify(questions.map((q) => ({ id: q.id, type: q.type, title: q.title, options: q.options }))) },
+    ],
+  };
+  const res = await fetch(`${endpoint}/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000),
+  });
+  if (!res.ok) throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}`);
+  const data: any = await res.json();
+  const text = String(data?.choices?.[0]?.message?.content || '').replace(/```json|```/gi, '').trim();
+  let parsed: any;
+  try { parsed = JSON.parse(text); } catch { const m = text.match(/\[[\s\S]*\]/); parsed = m ? JSON.parse(m[0]) : null; }
+  if (!Array.isArray(parsed)) throw new ManualRequired('AI 返回的答案不是 JSON 数组');
+  const out: Record<string, string> = {};
+  for (const item of parsed) if (item?.id && item?.answer !== undefined) out[String(item.id)] = String(item.answer);
+  return out;
+}
+
+async function processQuiz(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>, jobId: number): Promise<void> {
+  const workId = job.jobid.replace(/^work-/, '');
+  const params = new URLSearchParams({
+    api: '1', workId, jobid: job.jobid, originJobId: job.jobid, needRedirect: 'true', skipHeader: 'true',
+    knowledgeid: String(defaults.knowledgeid || ''), ktoken: String(defaults.ktoken || ''), cpi: String(defaults.cpi || course.cpi || ''),
+    ut: 's', clazzId: course.class_id, type: '', enc: job.enc || '', mooc2: '1', courseid: course.source_id,
+  });
+  const pageRes = await client.request(`https://mooc1.chaoxing.com/mooc-ans/api/work?${params.toString()}`, { headers: { Referer: 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy' } });
+  if (/教师未创建完成该测验/.test(pageRes.text)) throw new ManualRequired('教师尚未创建完成该测验');
+  try {
+    const parsed = parseQuizQuestions(pageRes.text);
+    if (parsed.questions.length === 0) throw new ManualRequired('未解析到题目');
+    appendLog(jobId, `测验含 ${parsed.questions.length} 道题，正在请求 AI 作答`);
+    const aiAnswers = await askAi(parsed.questions);
+    const submit: Record<string, string> = { ...parsed.form, ...parsed.answers };
+    for (const q of parsed.questions) {
+      const ans = aiAnswers[q.id];
+      if (ans === undefined || ans === '') throw new ManualRequired('AI 未能给出完整答案，已停止提交');
+      submit[`answer${q.id}`] = ans.trim();
+    }
+    submit.pyFlag = '';
+    const res = await client.request('https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew', {
+      method: 'POST', body: new URLSearchParams(submit),
+      headers: { Referer: pageRes.finalUrl, 'X-Requested-With': 'XMLHttpRequest', Origin: 'https://mooc1.chaoxing.com' },
+    });
+    let json: any = {};
+    try { json = JSON.parse(res.text); } catch { /* ignore */ }
+    if (!json.status) {
+      const msg = String(json.msg || '').slice(0, 120);
+      if (/已过期/.test(msg)) throw new ManualRequired('测验已过期，跳过');
+      throw new ManualRequired(`测验提交未确认：${msg || '返回格式异常'}`);
+    }
+    appendLog(jobId, '章节测验已提交');
+  } catch (error) {
+    if (error instanceof ManualRequired) throw error;
+    throw new ManualRequired(`章节测验处理失败：${(error as Error).message}`);
+  }
+}
+
+async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promise<void> {
+  const task = get<TaskRow>('SELECT * FROM tasks WHERE id = ?', job.task_id);
+  if (!task) throw new ManualRequired('任务不存在');
+  if (!task.course_id) throw new ManualRequired('任务缺少课程信息');
+  const course = get<CourseRow>('SELECT * FROM courses WHERE id = ?', task.course_id);
+  if (!course) throw new ManualRequired('课程不存在，请先同步课程');
+  let pointId = '';
+  try { pointId = String(JSON.parse(task.raw || '{}')?.id || ''); } catch { /* ignore */ }
+  if (!pointId) {
+    const m = task.source_id.match(/^chapter:[^:]+:(.*)$/);
+    pointId = m?.[1] || '';
+  }
+  if (!pointId) throw new ManualRequired('章节任务缺少知识点 ID');
+  const parsedCourse = courseToParsed(course);
+  jobProgress(job.id, 10);
+  const { jobs, defaults, notOpen, emptyPage } = await client.fetchChapterJobs(parsedCourse, pointId);
+  if (notOpen) throw new ManualRequired('章节尚未开放');
+  if (emptyPage) {
+    await client.request('https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudyAjax?' + new URLSearchParams({
+      courseId: course.source_id, clazzid: course.class_id, chapterId: pointId, cpi: course.cpi || '',
+      verificationcode: '', mooc2: '1', microTopicId: '0', editorPreview: '0',
+    }).toString());
+    appendLog(job.id, '空页面任务已标记完成');
+    return;
+  }
+  if (jobs.length === 0) { appendLog(job.id, '章节没有待处理任务点'); return; }
+  appendLog(job.id, `发现 ${jobs.length} 个待处理任务点`);
+  let processed = 0;
+  const blockers: string[] = [];
+  for (const chapterJob of jobs) {
+    const label = `${chapterJob.type} · ${chapterJob.name}`;
+    appendLog(job.id, `开始处理 ${label}`);
+    try {
+      if (chapterJob.type === 'video' || chapterJob.type === 'audio') {
+        await processVideo(client, course, chapterJob, job.id);
+      } else if (chapterJob.type === 'document') {
+        await processDocument(client, course, chapterJob);
+      } else if (chapterJob.type === 'read') {
+        await processRead(client, course, chapterJob, defaults);
+      } else if (chapterJob.type === 'live') {
+        await processLive(client, course, chapterJob);
+      } else if (chapterJob.type === 'work') {
+        await processQuiz(client, course, chapterJob, defaults, job.id);
+      } else {
+        throw new ManualRequired(`暂不支持的任务点类型：${label}`);
+      }
+      processed++;
+      jobProgress(job.id, 15 + Math.round((processed / jobs.length) * 75));
+    } catch (error) {
+      if (error instanceof ManualRequired) {
+        blockers.push(`${label}（${error.message}）`);
+        appendLog(job.id, `转人工：${label} — ${error.message}`);
+        processed++;
+        continue;
+      }
+      throw error;
+    }
+  }
+  // 重新读取章节完成状态
+  const points = await client.fetchCoursePoints(parsedCourse);
+  const point = points.find((p) => p.id === pointId);
+  if (point?.completed) {
+    appendLog(job.id, '学习通已确认章节完成');
+    return;
+  }
+  if (blockers.length > 0) {
+    throw new ManualRequired(`已处理其余任务点；仍需人工：${blockers.join('；').slice(0, 240)}`);
+  }
+  if (point && !point.completed) throw new ManualRequired('任务点已执行，但学习通尚未标记为完成，请稍后刷新或手动检查');
+}
+
+async function processJob(job: AutomationJob, client: ChaoxingClient): Promise<void> {
+  const task = job.task_id ? get<TaskRow>('SELECT * FROM tasks WHERE id = ?', job.task_id) : undefined;
+  if (!task) throw new ManualRequired('任务不存在');
+  if (job.kind === 'chapter' || task.kind === 'chapter') {
+    await runChapterJob(job, client);
+    return;
+  }
+  if (task.kind === 'homework') throw new ManualRequired('独立作业的自动作答需要进入作答页，当前会话未获得可用作答令牌，已转人工处理');
+  if (task.kind === 'exam') throw new ManualRequired('考试自动作答受限于手机端或人脸验证，已转人工处理');
+  if (task.kind === 'activity' || task.kind === 'live') throw new ManualRequired('课堂活动/直播签到需要实时令牌，已转人工处理');
+  throw new ManualRequired('该类型暂未配置自动处理器');
+}
+
+async function drainQueue(): Promise<void> {
+  if (working) return;
+  working = true;
+  try {
+    for (;;) {
+      const job = all<AutomationJob>("SELECT * FROM automation_jobs WHERE status = 'queued' ORDER BY id LIMIT 1")[0];
+      if (!job) break;
+      run("UPDATE automation_jobs SET status = 'running', started_at = ?, message = ?, attempts = attempts + 1 WHERE id = ?", nowIso(), '执行中', job.id);
+      appendLog(job.id, '开始执行');
+      try {
+        const client = await getChaoxingClient();
+        await processJob(job, client);
+        const task = job.task_id ? get<TaskRow>('SELECT * FROM tasks WHERE id = ?', job.task_id) : undefined;
+        if (task) {
+          run("UPDATE tasks SET completed = 1, completed_at = ?, completion_source = 'automation', active = 0 WHERE id = ?", nowIso(), task.id);
+          notifyInApp('success', '自动学习已完成', task.title, task.id, 'automation');
+        }
+        run("UPDATE automation_jobs SET status = 'completed', progress = 100, message = ?, finished_at = ? WHERE id = ?", '已完成', nowIso(), job.id);
+        appendLog(job.id, '任务完成');
+        logActivity('automation', `自动处理完成：${job.title}`, { jobId: job.id });
+        if (getSettingBool('autoPlanEnabled', true)) { try { buildAutoPlan({ trigger: '任务完成后重排' }); } catch { /* ignore */ } }
+      } catch (error) {
+        const manual = error instanceof ManualRequired;
+        const status = manual ? 'manual_required' : 'failed';
+        const message = (error as Error).message.slice(0, 300);
+        run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', status, message, nowIso(), job.id);
+        appendLog(job.id, `${manual ? '转人工处理' : '执行失败'}：${message}`);
+        notifyInApp(manual ? 'warning' : 'error', manual ? '需要手动处理' : '自动处理失败', `${job.title}：${message}`, job.task_id, 'automation');
+      }
+    }
+  } finally {
+    working = false;
+  }
+}
+
+function getSettingBool(key: string, fallback: boolean): boolean {
+  const row = get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key);
+  if (!row) return fallback;
+  try { return Boolean(JSON.parse(row.value)); } catch { return fallback; }
+}
+
+export function kickAutomationWorker(): void {
+  setTimeout(() => { void drainQueue().catch((e) => console.error('[automation]', e)); }, 50);
+}
+
+export function startAutomationLoop(intervalMs = 5000): void {
+  if (workerTimer) return;
+  workerTimer = setInterval(() => { void drainQueue().catch((e) => console.error('[automation]', e)); }, intervalMs);
+  kickAutomationWorker();
+}
+
+export function stopAutomationLoop(): void {
+  if (workerTimer) clearInterval(workerTimer);
+  workerTimer = null;
+}
