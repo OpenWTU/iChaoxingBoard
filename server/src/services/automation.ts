@@ -612,10 +612,21 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
       courseId: course.source_id, clazzid: course.class_id, chapterId: pointId, cpi: course.cpi || '',
       verificationcode: '', mooc2: '1', microTopicId: '0', editorPreview: '0',
     }).toString());
-    appendLog(job.id, '空页面任务已标记完成');
-    return;
+    const check = await client.fetchCoursePoints(parsedCourse);
+    if (check.find((p) => p.id === pointId)?.completed) {
+      appendLog(job.id, '空页面章节已确认完成');
+      return;
+    }
+    throw new ManualRequired('空页面章节提交后学习通仍未标记完成，需人工检查');
   }
-  if (jobs.length === 0) { appendLog(job.id, '章节没有待处理任务点'); return; }
+  if (jobs.length === 0) {
+    const check = await client.fetchCoursePoints(parsedCourse);
+    if (check.find((p) => p.id === pointId)?.completed) {
+      appendLog(job.id, '学习通确认章节已完成');
+      return;
+    }
+    throw new ManualRequired('学习通没有返回可处理任务点（章节页面暂无附件），但课程进度仍显示未完成；已转人工，不会假标记完成');
+  }
   appendLog(job.id, `发现 ${jobs.length} 个待处理任务点`);
   let processed = 0;
   const blockers: string[] = [];

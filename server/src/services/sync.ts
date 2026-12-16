@@ -23,7 +23,7 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
   const sourceCompleted = raw.completed === true;
   const manualCompleted = Boolean(existing && existing.completion_source === 'manual' && existing.completed === 1);
   const completed = manualCompleted || sourceCompleted ? 1 : 0;
-  const completionSource = manualCompleted ? 'manual' : (sourceCompleted ? 'source' : (existing?.completion_source || 'source'));
+  const completionSource = completed ? (manualCompleted ? 'manual' : 'source') : 'source';
   const active = raw.completed ? 0 : 1;
   run(`
     INSERT INTO tasks(
@@ -35,7 +35,7 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
       kind = excluded.kind, subtype = excluded.subtype, course_id = excluded.course_id,
       course_name = excluded.course_name, title = excluded.title, description = excluded.description,
       status = excluded.status, score = excluded.score, deadline = excluded.deadline, start_at = excluded.start_at,
-      completed = excluded.completed, completed_at = CASE WHEN excluded.completed = 1 AND tasks.completed = 0 THEN excluded.completed_at ELSE tasks.completed_at END,
+      completed = excluded.completed, completed_at = excluded.completed_at,
       completion_source = excluded.completion_source, active = excluded.active,
       estimated_minutes = excluded.estimated_minutes, url = excluded.url, detail_url = excluded.detail_url,
       parent_id = excluded.parent_id, raw = excluded.raw, last_seen_at = excluded.last_seen_at,
