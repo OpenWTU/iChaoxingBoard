@@ -92,7 +92,7 @@ export default function AutomationPage() {
 
       <div className="info-banner">
         <Info size={16} />
-        <div><b>它会怎么工作：</b>自动排程把任务分到可用时间；点击自动化后，后台按章节顺序处理阅读/文档/视频，并在检测到章节测验时调用 AI 作答提交。独立作业、考试、课堂签到等需要实时页面上下文的操作，若无法自动完成会以“需要人工”停在队列里，并保留原页面入口。</div>
+        <div><b>它会怎么工作：</b>章节任务会依次处理阅读/文档/视频/直播与章节测验；独立逐题作业（单选、多选）会打开学习通手机端作答页，逐题 AI 作答并保存，最后一题提交。题干或选项中的图片会自动下载，按题目附带图片再次交给多模态 AI 识别（需要模型支持视觉输入）。分组任务、主观/编程题、正式考试与课堂签到等遇到限制时会以“需要人工”停在队列里，并保留原页面入口。</div>
       </div>
 
       <div className="auto-status-grid">
@@ -175,7 +175,8 @@ export default function AutomationPage() {
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节视频 / 音频</div><div className="agenda-item-sub">取视频状态并上报学习进度</div></div></div>
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">文档与阅读任务</div><div className="agenda-item-sub">调用学习通任务点接口并确认完成状态</div></div></div>
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节测验</div><div className="agenda-item-sub">解析题目 → AI 作答 → 提交并确认</div></div></div>
-              <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">验证码、手机端考试、人脸核验、独立作业提交、实时签到等</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">独立逐题作业</div><div className="agenda-item-sub">单选/多选逐题 AI 作答并保存，最后提交；题干/选项图片自动送多模态模型</div></div></div>
+              <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">验证码、正式考试、主观/编程题、分组任务、人脸核验、实时签到等</div></div></div>
             </div>
           </section>
           <section className="panel">
@@ -189,4 +190,3 @@ export default function AutomationPage() {
     </div>
   );
 }
-

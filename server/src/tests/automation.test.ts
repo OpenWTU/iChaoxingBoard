@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.STUDY_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'study-auto-test-'));
-const { parseQuizQuestions } = await import('../services/automation.ts');
+const { parseQuizQuestions, parseHomeworkPage, normalizeObjectiveAnswer } = await import('../services/automation.ts');
 
 test('测验解析：新版 TiMu.singleQuesId 的题型与选项', () => {
   const html = `<form method="post">
@@ -37,4 +37,93 @@ test('测验解析：新版 TiMu.singleQuesId 的题型与选项', () => {
 test('已提交并展示答案的测验页不重复提交', () => {
   const html = `<form><div class="TiMu singleQuesId" data="q1"><div class="newAnswerBx"><div class="myAnswerBx"><div class="answerCon">C</div></div><div class="correctAnswerBx"><div class="answerCon">C</div></div></div></div></form>`;
   assert.throws(() => parseQuizQuestions(html), /已提交/);
+});
+
+test('独立逐题作业：解析单选题、存储字段并规范化 AI 字母答案', () => {
+  const html = `<form id="submitTest">
+    <input id="questionId" name="questionId" value="q1" />
+    <input id="index" name="index" value="0" />
+    <input id="questionDataType" name="questionDataType" value="0" />
+    <input id="courseId" name="courseId" value="c1" />
+    <input id="classId" name="classId" value="cl1" />
+    <input id="workRelationId" name="workRelationId" value="w1" />
+    <input id="workRelationAnswerId" name="workRelationAnswerId" value="a1" />
+    <input id="knowledgeid" name="knowledgeid" value="k1" />
+    <input id="enc" name="enc" value="e1" />
+    <input id="tempSave" name="tempSave" value="true" />
+    <span class="spancard"><b>1/14</b></span>
+    <div class="ans-cc fontLabel"><div class="timuStyle">重庆谈判，国共双方签署的协定是（ ）</div></div>
+    <div class="Answer workTextWrap"><span class="choose check" data="answerq1" orichoice="A">A</span>政府与中共代表会谈纪要</div>
+    <div class="Answer workTextWrap"><span class="choose check" data="answerq1" orichoice="B">B</span>国共谈判协定</div>
+    <div class="Answer workTextWrap"><span class="choose check" data="answerq1" orichoice="C">C</span>重庆谈判纪要</div>
+    <input class="answerInput" id="answerq1" name="answerq1" value="" />
+  </form>`;
+  const q = parseHomeworkPage(html);
+  assert.equal(q.total, 14);
+  assert.equal(q.index, 0);
+  assert.equal(q.qtype, 'single');
+  assert.equal(q.title, '重庆谈判，国共双方签署的协定是（ ）');
+  assert.deepEqual(q.options.map((o) => o.letter), ['A', 'B', 'C']);
+  assert.equal(q.answerField, 'answerq1');
+  assert.equal(q.work.workId, 'w1');
+  assert.equal(q.form.courseId, 'c1');
+  assert.equal(normalizeObjectiveAnswer('B。', q), 'B');
+});
+
+test('独立逐题作业：多选题答案去重排序并过滤不存在选项', () => {
+  const html = `<form id="submitTest">
+    <input id="questionId" value="q2" /><input id="index" value="1" /><input id="questionDataType" value="1" />
+    <input id="courseId" value="c1" /><input id="classId" value="cl1" /><input id="workRelationId" value="w1" />
+    <input id="workRelationAnswerId" value="a1" /><input id="knowledgeid" value="k1" /><input id="enc" value="e1" />
+    <span class="spancard"><b>2/14</b></span>
+    <div class="timuStyle">为争取和平建国提出了哪些口号？</div>
+    <div class="Answer workTextWrap"><span class="dxcheck" data="answersq2" orichoice="A">A</span>和平</div>
+    <div class="Answer workTextWrap"><span class="dxcheck" data="answersq2" orichoice="B">B</span>进步</div>
+    <div class="Answer workTextWrap"><span class="dxcheck" data="answersq2" orichoice="C">C</span>民主</div>
+    <div class="Answer workTextWrap"><span class="dxcheck" data="answersq2" orichoice="D">D</span>团结</div>
+    <input class="answerInput" id="answersq2" name="answersq2" value="" />
+  </form>`;
+  const q = parseHomeworkPage(html);
+  assert.equal(q.qtype, 'multiple');
+  assert.equal(q.answerField, 'answersq2');
+  assert.equal(normalizeObjectiveAnswer('C、A、X', q), 'AC');
+});
+
+test('测验解析：提取题干和选项图片、忽略小图标并生成图片题标题', () => {
+  const html = `<form method="post">
+    <div class="TiMu newTiMu ans-cc singleQuesId" data="imgq">
+      <div class="Zy_TItle"><img src="//p.ananas.chaoxing.com/star3/origin/stem.png" width="420" /><img src="/icon/arrow.png" width="10" /></div>
+      <ul>
+        <li>A、<img src="//p.ananas.chaoxing.com/star3/origin/optionA.png" /></li>
+        <li>B、文本选项</li>
+      </ul>
+    </div>
+  </form>`;
+  const parsed = parseQuizQuestions(html);
+  assert.equal(parsed.questions.length, 1);
+  assert.equal(parsed.questions[0].type, 'single');
+  assert.equal(parsed.questions[0].title, '第 1 题（图片题）');
+  assert.deepEqual(parsed.questions[0].images, [
+    'https://p.ananas.chaoxing.com/star3/origin/stem.png',
+    'https://p.ananas.chaoxing.com/star3/origin/optionA.png',
+  ]);
+});
+
+test('独立作业：收集题干与选项图片并跳过尺寸过小的图标', () => {
+  const html = `<form id="submitTest">
+    <input id="questionId" value="q-img" /><input id="index" value="0" /><input id="questionDataType" value="0" />
+    <input id="courseId" value="c1" /><input id="classId" value="cl1" /><input id="workRelationId" value="w1" />
+    <input id="workRelationAnswerId" value="a1" /><input id="knowledgeid" value="k1" /><input id="enc" value="e1" />
+    <span class="spancard"><b>1/1</b></span>
+    <div class="timuStyle">看下图回答：<img src="//p.ananas.chaoxing.com/star3/origin/question.png" width="400" /><img src="//s1.chaoxing.com/favicon.ico" width="12" /></div>
+    <div class="Answer workTextWrap"><span class="choose check" data="answerq-img" orichoice="A">A</span><img src="//p.ananas.chaoxing.com/star3/origin/a.png" /></div>
+    <div class="Answer workTextWrap"><span class="choose check" data="answerq-img" orichoice="B">B</span>文字选项</div>
+    <input class="answerInput" id="answerq-img" name="answerq-img" value="" />
+  </form>`;
+  const q = parseHomeworkPage(html);
+  assert.deepEqual(q.images, [
+    'https://p.ananas.chaoxing.com/star3/origin/question.png',
+    'https://p.ananas.chaoxing.com/star3/origin/a.png',
+  ]);
+  assert.equal(q.title, '看下图回答：');
 });

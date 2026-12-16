@@ -351,7 +351,54 @@ export class ChaoxingClient {
     }
     return out.slice(0, 30);
   }
+
+  /** 下载题目图片等二进制资源，沿用当前登录 Cookie，返回 data URL 可直接交给多模态模型。 */
+  async fetchBinary(url: string): Promise<{ buffer: Buffer; contentType: string }> {
+    let currentUrl = url;
+    for (let redirect = 0; redirect <= 4; redirect++) {
+      const wait = this.lastRequestAt + this.minIntervalMs - Date.now();
+      if (wait > 0) await sleep(wait);
+      this.lastRequestAt = Date.now();
+      const headers: Record<string, string> = {
+        'User-Agent': UA_DESKTOP,
+        Accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8',
+        Referer: 'https://mooc1.chaoxing.com/',
+      };
+      const cookie = this.jar.header();
+      if (cookie) headers.Cookie = cookie;
+      let res: Response;
+      try {
+        res = await fetch(currentUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(25_000) });
+      } catch (error) {
+        throw new ChaoxingError(`图片下载失败：${(error as Error).message}`, { code: 'network' });
+      }
+      this.jar.addFromResponse(res);
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const location = res.headers.get('location');
+        if (!location) throw new ChaoxingError('图片重定向缺少地址', { status: res.status });
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+      if (!res.ok) throw new ChaoxingError(`图片下载失败（HTTP ${res.status}）`, { status: res.status });
+      const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const length = Number(res.headers.get('content-length') || 0);
+      if (length > 8 * 1024 * 1024) throw new ChaoxingError('题目图片超过 8MB 限制');
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > 8 * 1024 * 1024) throw new ChaoxingError('题目图片超过 8MB 限制');
+      const sniffed = buffer.subarray(0, 12).toString('hex').toLowerCase();
+      let effective = /^image\//i.test(contentType) ? contentType : '';
+      if (!effective) {
+        if (sniffed.startsWith('89504e47')) effective = 'image/png';
+        else if (sniffed.startsWith('ffd8ff')) effective = 'image/jpeg';
+        else if (sniffed.startsWith('47494638')) effective = 'image/gif';
+        else if (sniffed.startsWith('52494646') && buffer.subarray(8, 12).toString('ascii') === 'WEBP') effective = 'image/webp';
+        else if (sniffed.startsWith('424d')) effective = 'image/bmp';
+      }
+      if (!effective) throw new ChaoxingError('资源不是图片类型');
+      return { buffer, contentType: effective };
+    }
+    throw new ChaoxingError('图片重定向次数过多');
+  }
 }
 
 export { UA_DESKTOP, UA_MOBILE };
-

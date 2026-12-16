@@ -110,9 +110,9 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
                 <Check size={14} /> 标记完成
               </button>
             )}
-            {(data.task.kind === 'chapter' || data.task.kind === 'homework' || data.task.kind === 'exam') && !data.task.completed && (
+            {(data.task.kind === 'chapter' || data.task.kind === 'homework') && !data.task.completed && (
               <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
-                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : '加入自动处理'}
+                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 自动完成' : '自动学习这一章'}
               </button>
             )}
             <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ pinned: !data.task.pinned }, data.task.pinned ? '已取消置顶' : '已置顶')}>
@@ -135,4 +135,3 @@ function statusText(status: string): string {
   };
   return map[status] || status;
 }
-

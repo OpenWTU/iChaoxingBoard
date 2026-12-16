@@ -156,7 +156,44 @@ async function processLive(client: ChaoxingClient, course: CourseRow, job: Chapt
 
 interface ParsedQuestion {
   id: string; type: 'single' | 'multiple' | 'judgement' | 'completion' | 'shortanswer' | 'unknown';
-  title: string; options: string[];
+  title: string; options: string[]; images?: string[];
+}
+
+const IMAGE_BASE_URL = 'https://mooc1.chaoxing.com/mooc-ans/';
+
+function normalizeImageUrl(src: string): string | null {
+  const raw = src.trim();
+  if (!raw || /^javascript:/i.test(raw)) return null;
+  if (/^data:image\/(?:svg\+xml|image\/svg\+xml)/i.test(raw)) return null;
+  if (raw.startsWith('data:image/')) return raw;
+  if (/^data:/i.test(raw)) return null;
+  try {
+    const url = raw.startsWith('//') ? `https:${raw}` : new URL(raw, IMAGE_BASE_URL).toString();
+    return /^https?:\/\//i.test(url) ? url : null;
+  } catch { return null; }
+}
+
+/** 提取题干/选项里的内容图片；只收图片地址，真正下载与转 base64 在调用多模态接口时进行。 */
+function extractImageUrls($: cheerio.CheerioAPI, root: any): string[] {
+  const out = new Set<string>();
+  $(root).find('img').each((_, el) => {
+    const img = $(el);
+    const width = Number(img.attr('width') || 0);
+    const height = Number(img.attr('height') || 0);
+    if ((width && width <= 16) || (height && height <= 16)) return;
+    const src = img.attr('data-src') || img.attr('data-original') || img.attr('src') || '';
+    const url = normalizeImageUrl(src);
+    if (url) out.add(url);
+  });
+  // 少数题目用 div 的背景图放公式或图片
+  $(root).find('[style*="url("]').each((_, el) => {
+    const style = $(el).attr('style') || '';
+    for (const match of style.matchAll(/url\(["']?([^"')]+)["']?\)/gi)) {
+      const url = normalizeImageUrl(match[1]);
+      if (url) out.add(url);
+    }
+  });
+  return [...out].slice(0, 8);
 }
 
 export function parseQuizQuestions(html: string): { form: Record<string, string>; questions: ParsedQuestion[]; answers: Record<string, string> } {
@@ -203,17 +240,21 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
     const titleEl = node.find('div.Zy_TItle').first();
     const label = decode(cleanText(titleEl.find('.colorShallow, .newZy_TItle').first().text()));
     if (!isNewLayout && !typeCode) typeCode = node.find('div.TiMu').attr('data') || '';
-    const title = decode(cleanText(titleEl.text()));
+    const rawTitle = decode(cleanText(titleEl.text()));
+    const images = extractImageUrls($, titleEl);
+    const title = rawTitle || (images.length ? `第 ${questions.length + 1} 题（图片题）` : '');
     const type = detectType(label || title, String(node.attr('class') || ''), typeCode);
     if (!typeCode) typeCode = typeToCode[type] || '';
     const options: string[] = [];
     node.find('ul li').each((__, li) => {
-      const t = decode(cleanText($(li).attr('aria-label') || $(li).text()));
+      const liNode = $(li);
+      const t = decode(cleanText(liNode.attr('aria-label') || liNode.text()));
       if (t) options.push(t);
+      for (const imageUrl of extractImageUrls($, liNode)) images.push(imageUrl);
     });
     options.sort();
     if (!id) return;
-    questions.push({ id, type, title, options });
+    questions.push({ id, type, title, options, ...(images.length ? { images: [...new Set(images)].slice(0, 8) } : {}) });
     node.find('input[name*="answer"], textarea[name*="answer"], select[name*="answer"]').each((__, input) => {
       const name = $(input).attr('name') || '';
       if (name.includes(id) && !(name in answers)) answers[name] = $(input).attr('value') || '';
@@ -225,30 +266,105 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
   return { form: fields, questions, answers };
 }
 
-async function askAi(questions: ParsedQuestion[]): Promise<Record<string, string>> {
+async function questionImageToDataUrl(client: ChaoxingClient | undefined, url: string): Promise<string> {
+  if (url.startsWith('data:image/')) {
+    if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|bmp)/i.test(url)) throw new Error('图片格式不支持');
+    if (url.length > 5.5 * 1024 * 1024) throw new Error('图片过大（>4MB）');
+    return url;
+  }
+  if (!client) throw new Error('缺少可下载图片的登录会话');
+  const image = await client.fetchBinary(url);
+  if (image.buffer.length > 4 * 1024 * 1024) throw new Error('图片过大（>4MB）');
+  if (!/^image\/(?:png|jpeg|jpg|webp|gif|bmp)/i.test(image.contentType)) throw new Error('图片格式不支持');
+  const mime = image.contentType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : image.contentType;
+  return `data:${mime};base64,${image.buffer.toString('base64')}`;
+}
+
+function messageText(data: any): string {
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((part: any) => typeof part === 'string' ? part : part?.text || '').join('');
+  return '';
+}
+
+export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient): Promise<Record<string, string>> {
   const cfg = vault.get<AiConfig>('ai', {});
-  if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('章节测验需要 AI 答题，但尚未配置 AI 接口');
+  if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('自动答题需要 AI，但尚未配置 AI 接口');
   const endpoint = cfg.endpoint.replace(/\/+$/, '');
-  const payload = {
-    model: cfg.model || 'deepseek-chat',
-    temperature: 0.1,
-    messages: [
-      { role: 'system', content: '你是学习通课程测验助手。只输出 JSON 数组，不要 markdown。每个元素为 {"id":"题目id","answer":"答案"}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。' },
-      { role: 'user', content: JSON.stringify(questions.map((q) => ({ id: q.id, type: q.type, title: q.title, options: q.options }))) },
-    ],
-  };
-  const res = await fetch(`${endpoint}/chat/completions`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-    body: JSON.stringify(payload), signal: AbortSignal.timeout(90_000),
-  });
-  if (!res.ok) throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}`);
-  const data: any = await res.json();
-  const text = String(data?.choices?.[0]?.message?.content || '').replace(/```json|```/gi, '').trim();
-  let parsed: any;
-  try { parsed = JSON.parse(text); } catch { const m = text.match(/\[[\s\S]*\]/); parsed = m ? JSON.parse(m[0]) : null; }
-  if (!Array.isArray(parsed)) throw new ManualRequired('AI 返回的答案不是 JSON 数组');
+  const model = cfg.model || 'deepseek-chat';
   const out: Record<string, string> = {};
-  for (const item of parsed) if (item?.id && item?.answer !== undefined) out[String(item.id)] = String(item.answer);
+
+  // 图片题按单题发送，避免多题多图时图片与题目错位；纯文本题仍然合批，减少请求次数。
+  const groups: ParsedQuestion[][] = [];
+  let textBatch: ParsedQuestion[] = [];
+  for (const q of questions) {
+    if (q.images?.length) {
+      if (textBatch.length) { groups.push(textBatch); textBatch = []; }
+      groups.push([q]);
+    } else {
+      textBatch.push(q);
+    }
+  }
+  if (textBatch.length) groups.push(textBatch);
+
+  for (const group of groups) {
+    const imageDataUrls: string[] = [];
+    const payloadQuestions: Array<Record<string, any>> = [];
+    for (const q of group) {
+      const loaded: string[] = [];
+      let failed = 0;
+      for (const url of (q.images || []).slice(0, 6)) {
+        try { loaded.push(await questionImageToDataUrl(client, url)); }
+        catch { failed++; }
+      }
+      if ((q.images || []).length && loaded.length === 0) {
+        throw new ManualRequired('题目含图片，但图片下载失败或格式/大小不支持，需要人工查看原题');
+      }
+      const imageIndexes = loaded.map((_, i) => imageDataUrls.length + i);
+      imageDataUrls.push(...loaded);
+      payloadQuestions.push({
+        id: q.id, type: q.type, title: q.title || '（图片题）',
+        options: q.options.length ? q.options : ['（选项以图片为准）'],
+        ...(q.images?.length ? { imageIndexes, ...(failed ? { imageLoadFailed: failed } : {}) } : {}),
+      });
+    }
+    const userText = JSON.stringify(payloadQuestions)
+      + (imageDataUrls.length ? `\n\n已附带 ${imageDataUrls.length} 张题目图片，图片按 imageIndexes 的顺序排列（第一张编号为 0）。请查看图片里的题干、选项和公式后再作答。` : '');
+    const userContent: any = imageDataUrls.length
+      ? [{ type: 'text', text: userText }, ...imageDataUrls.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } }))]
+      : userText;
+    const payload = {
+      model, temperature: 0.1,
+      messages: [
+        { role: 'system', content: '你是学习通课程测验与作业助手。只输出 JSON 数组，不要 markdown。每个元素为 {"id":"题目id","answer":"答案"}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式后再作答；无法识别时 answer 返回空字符串，禁止猜测。' },
+        { role: 'user', content: userContent },
+      ],
+    };
+    const res = await fetch(`${endpoint}/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
+      if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}。请把 AI 模型换成支持图片输入的版本（如 deepseek-flash、gpt-4o、qwen-vl 等）`);
+      throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+    }
+    const data: any = await res.json();
+    const text = messageText(data).replace(/```json|```/gi, '').trim();
+    let parsed: any;
+    try { parsed = JSON.parse(text); } catch {
+      const m = text.match(/\[[\s\S]*\]/) || text.match(/\{[\s\S]*\}/);
+      parsed = m ? JSON.parse(m[0]) : null;
+    }
+    if (parsed && !Array.isArray(parsed)) {
+      if (Array.isArray(parsed.answers)) parsed = parsed.answers;
+      else if (parsed.answers && typeof parsed.answers === 'object') parsed = Object.entries(parsed.answers).map(([id, answer]) => ({ id, answer }));
+      else if (parsed.id && parsed.answer !== undefined) parsed = [parsed];
+    }
+    if (!Array.isArray(parsed)) throw new ManualRequired('AI 返回的答案不是可解析的 JSON 数组');
+    for (const item of parsed) if (item?.id && item?.answer !== undefined) out[String(item.id)] = String(item.answer);
+  }
   return out;
 }
 
@@ -265,11 +381,13 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
     const parsed = parseQuizQuestions(pageRes.text);
     if (parsed.questions.length === 0) throw new ManualRequired('未解析到题目');
     appendLog(jobId, `测验含 ${parsed.questions.length} 道题，正在请求 AI 作答`);
-    const aiAnswers = await askAi(parsed.questions);
+    const aiAnswers = await askAi(parsed.questions, client);
     const submit: Record<string, string> = { ...parsed.form, ...parsed.answers };
     for (const q of parsed.questions) {
       const ans = aiAnswers[q.id];
-      if (ans === undefined || ans === '') throw new ManualRequired('AI 未能给出完整答案，已停止提交');
+      if (ans === undefined || ans.trim() === '' || /^(unknown|无法识别|无法判断|看不清)$/i.test(ans.trim())) {
+        throw new ManualRequired('AI 未能给出完整答案（可能是图片题无法识别或模型不支持图片），已停止提交');
+      }
       submit[`answer${q.id}`] = ans.trim();
     }
     submit.pyFlag = '';
@@ -289,6 +407,160 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
     if (error instanceof ManualRequired) throw error;
     throw new ManualRequired(`章节测验处理失败：${(error as Error).message}`);
   }
+}
+
+interface HomeworkQuestion {
+  index: number;
+  total: number;
+  qid: string;
+  qtype: 'single' | 'multiple';
+  title: string;
+  images: string[];
+  options: Array<{ letter: string; text: string }>;
+  answerField: string;
+  form: Record<string, string>;
+  work: { courseId: string; classId: string; workId: string; workAnswerId: string; knowledgeid: string; enc: string };
+}
+
+function inputValue(html: string, id: string): string {
+  const $ = cheerio.load(html);
+  return String($(`#${id}`).first().attr('value') || '');
+}
+
+export function parseHomeworkPage(html: string): HomeworkQuestion {
+  const $ = cheerio.load(html);
+  const formEl = $('#submitTest');
+  if (!formEl.length) throw new ManualRequired('作业页没有找到作答表单');
+  const qtypeCode = String($('#questionDataType').first().attr('value') || '');
+  let qtype: HomeworkQuestion['qtype'];
+  if (qtypeCode === '0') qtype = 'single';
+  else if (qtypeCode === '1') qtype = 'multiple';
+  else throw new ManualRequired(`第 ${Number($('#index').first().attr('value') || 0) + 1} 题是暂不支持的题型（type=${qtypeCode || '未知'}），需要人工作答`);
+  const qid = String($('#questionId').first().attr('value') || '');
+  const index = Number($('#index').first().attr('value') || 0);
+  const countText = cleanText($('.spancard b').first().text());
+  const m = countText.match(/(\d+)\s*\/\s*(\d+)/);
+  const total = m ? Number(m[2]) : 0;
+  if (!qid || !total) throw new ManualRequired('无法识别当前作业的题号或总题数');
+  const titleEl = $('.timuStyle').first();
+  const rawTitle = cleanText(titleEl.text());
+  const images = extractImageUrls($, titleEl);
+  const options: HomeworkQuestion['options'] = [];
+  $('.Answer').each((_, el) => {
+    const n = $(el);
+    const marker = qtype === 'multiple' ? n.find('.dxcheck').first() : n.find('.choose').first();
+    const letter = String(marker.attr('orichoice') || '').toUpperCase();
+    if (!letter) return;
+    const text = cleanText(n.text()).replace(new RegExp(`^${letter}\\s*`), '').trim();
+    options.push({ letter, text });
+    for (const imageUrl of extractImageUrls($, n)) images.push(imageUrl);
+  });
+  if (options.length < 2) throw new ManualRequired('未解析到作业选项');
+  const title = rawTitle || (images.length ? `第 ${index + 1} 题（图片题）` : '');
+  const answerField = String(formEl.find('.answerInput').first().attr('name') || formEl.find('.answerInput').first().attr('id') || '');
+  if (!answerField) throw new ManualRequired('未找到当前题的答案字段');
+  const form: Record<string, string> = {};
+  formEl.find('input[name]').each((_, el) => {
+    const name = $(el).attr('name') || '';
+    if (!name || name === answerField) return;
+    form[name] = String($(el).attr('value') || '');
+  });
+  const work = {
+    courseId: String($('#courseId').first().attr('value') || ''),
+    classId: String($('#classId').first().attr('value') || ''),
+    workId: String($('#workRelationId').first().attr('value') || ''),
+    workAnswerId: String($('#workRelationAnswerId').first().attr('value') || ''),
+    knowledgeid: String($('#knowledgeid').first().attr('value') || ''),
+    enc: String($('#enc').first().attr('value') || ''),
+  };
+  return { index, total, qid, qtype, title, images: [...new Set(images)].slice(0, 8), options, answerField, form, work };
+}
+
+function homeworkNextUrl(work: HomeworkQuestion['work'], index: number): string {
+  const qs = new URLSearchParams({
+    courseId: work.courseId, classId: work.classId, workId: work.workId, workAnswerId: work.workAnswerId,
+    knowledgeid: work.knowledgeid, enc: work.enc, mooc: '1', source: '0', index: String(index),
+    keyboardDisplayRequiresUserAction: '1',
+  });
+  return `https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doHomeWork?${qs.toString()}`;
+}
+
+export function normalizeObjectiveAnswer(answer: string, q: HomeworkQuestion): string {
+  const allowed = new Set(q.options.map((o) => o.letter));
+  const letters = [...new Set(String(answer || '').toUpperCase().match(/[A-H]/g) || [])].filter((l) => allowed.has(l)).sort();
+  if (q.qtype === 'single') return letters[0] || '';
+  return letters.join('');
+}
+
+/**
+ * 独立作业：学习通手机端逐题作答页。
+ * 每题 AI 作答 → tempSave 保存 → 用返回的 answerId 跳到下一题；最后一题 tempSave=false 正式提交。
+ * 遇到非客观题、提交验证码、次数限制或已提交状态时停止，交给人工。
+ */
+async function processHomework(client: ChaoxingClient, task: TaskRow, job: AutomationJob): Promise<void> {
+  const detailUrl = task.url || task.detail_url;
+  if (!detailUrl) throw new ManualRequired('作业缺少详情入口');
+  appendLog(job.id, '打开作业详情，寻找逐题作答入口');
+  const detail = await client.request(detailUrl);
+  const rawPath = detail.text.match(/['"](\/work\/phone\/doHomeWork\?[^'"]+)['"]/)?.[1];
+  if (!rawPath) throw new ManualRequired('该任务不是逐题作业页（可能是分组任务或特殊作业），需要人工处理');
+  const doUrl = `https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`;
+  let page = await client.request(doUrl);
+  let first: HomeworkQuestion;
+  try { first = parseHomeworkPage(page.text); }
+  catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`解析作业页失败：${(err as Error).message}`); }
+  appendLog(job.id, `共 ${first.total} 题，开始逐题 AI 作答`);
+  for (let step = 0; step < first.total; step++) {
+    let q: HomeworkQuestion;
+    try { q = parseHomeworkPage(page.text); }
+    catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`第 ${step + 1} 题解析失败`); }
+    if (q.index !== step) throw new ManualRequired(`题目顺序异常：期望第 ${step + 1} 题，页面显示第 ${q.index + 1} 题`);
+    appendLog(job.id, `第 ${step + 1}/${q.total} 题：${q.title.slice(0, 40)}`);
+    const answerMap = await askAi([{
+      id: 'current', type: q.qtype === 'multiple' ? 'multiple' : 'single', title: q.title,
+      options: q.options.map((o) => `${o.letter}、${o.text || '[图片选项]'}`),
+      ...(q.images.length ? { images: q.images } : {}),
+    }], client);
+    const answer = normalizeObjectiveAnswer(answerMap.current || '', q);
+    const expectedMin = q.qtype === 'multiple' ? 2 : 1;
+    if (q.qtype === 'multiple' && answer.length < expectedMin) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
+    if (q.qtype === 'single' && answer.length !== 1) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
+    const isLast = step === q.total - 1;
+    const form = new URLSearchParams();
+    for (const [k, v] of Object.entries(q.form)) form.set(k, v);
+    form.set(q.answerField, answer);
+    form.set('tempSave', isLast ? 'false' : 'true');
+    const submitUrl = `https://mooc1-api.chaoxing.com/mooc-ans/work/phone/doNormalHomeWorkSubmit?tempSave=${isLast ? 'false' : 'true'}`;
+    const submitted = await client.request(submitUrl, {
+      method: 'POST', body: form,
+      headers: {
+        Referer: page.finalUrl, Origin: 'https://mooc1-api.chaoxing.com',
+        'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+    });
+    let json: any = {};
+    try { json = JSON.parse(submitted.text); } catch { /* handled below */ }
+    if (!json.status) {
+      const msg = String(json.msg || parsedErrorMessage(submitted.text) || '接口未返回成功');
+      if (/验证码|验证|次数|已提交|已截止|时间已结束|过期/.test(msg)) throw new ManualRequired(`第 ${step + 1} 题提交需要人工接管：${msg}`);
+      throw new ManualRequired(`第 ${step + 1} 题保存失败：${msg}`);
+    }
+    jobProgress(job.id, 5 + Math.round(((step + 1) / q.total) * 85));
+    if (isLast) {
+      appendLog(job.id, `第 ${q.total} 题答案已提交`);
+      break;
+    }
+    q.work.workAnswerId = String(json.answerId || q.work.workAnswerId || '');
+    if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法继续下一题');
+    await sleep(650);
+    page = await client.request(homeworkNextUrl(q.work, step + 1));
+  }
+  appendLog(job.id, '全部题目已提交，等待学习通回查结果');
+}
+
+function parsedErrorMessage(html: string): string {
+  const text = cleanText(html);
+  return text.slice(0, 120);
 }
 
 async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promise<void> {
@@ -369,7 +641,10 @@ async function processJob(job: AutomationJob, client: ChaoxingClient): Promise<v
     await runChapterJob(job, client);
     return;
   }
-  if (task.kind === 'homework') throw new ManualRequired('独立作业的自动作答需要进入作答页，当前会话未获得可用作答令牌，已转人工处理');
+  if (job.kind === 'homework' || task.kind === 'homework') {
+    await processHomework(client, task, job);
+    return;
+  }
   if (task.kind === 'exam') throw new ManualRequired('考试自动作答受限于手机端或人脸验证，已转人工处理');
   if (task.kind === 'activity' || task.kind === 'live') throw new ManualRequired('课堂活动/直播签到需要实时令牌，已转人工处理');
   throw new ManualRequired('该类型暂未配置自动处理器');
