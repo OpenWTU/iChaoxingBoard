@@ -334,9 +334,9 @@ function insertAiTrace(row: {
   }
 }
 
-const MATH_ANSWER_RULES = '只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"答案"}]}。单选题返回单字母，多选题返回按字母顺序连续的大写字母，判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式。单选题要核对每个选项；判断题要严格核对定义、条件、反例以及“一个/所有/存在/+C”等限定，若题目表述比教材严格结论更强或遗漏必要限定，应判错；特别注意“原函数/不定积分/通解”是整体概念，若题目只说成某一个代表元而未加“一个”或未写“+C”，应按错误判断。无法识别时 answer 返回空字符串，禁止猜测。';
+const MATH_ANSWER_RULES = '只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"答案"}]}。单选题返回单字母；多选题必须逐项检查每个选项，返回所有正确选项的大写字母并按字母顺序拼接（例如 ABD），不能找到一个正确选项就停止；若确认只有一个选项正确，也要逐项排除其余选项后再返回单个字母。判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式。单选题要核对每个选项；判断题要严格核对定义、条件、反例以及“一个/所有/存在/+C”等限定，若题目表述比教材严格结论更强或遗漏必要限定，应判错；特别注意“原函数/不定积分/通解”是整体概念，若题目只说成某一个代表元而未加“一个”或未写“+C”，应按错误判断。无法识别时 answer 返回空字符串，禁止猜测。';
 
-export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient, mode: 'answer' | 'review' | 'transcribe' | 'verify' | 'arbitrate' = 'answer', traceCtx?: AiTraceContext): Promise<Record<string, string>> {
+export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient, mode: 'answer' | 'review' | 'transcribe' | 'verify' | 'arbitrate' | 'multiple' = 'answer', traceCtx?: AiTraceContext): Promise<Record<string, string>> {
   const cfg = vault.get<AiConfig>('ai', {});
   if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('自动答题需要 AI，但尚未配置 AI 接口');
   const endpoint = cfg.endpoint.replace(/\/+$/, '');
@@ -414,6 +414,8 @@ export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient
             ? `你是独立复核专家。请完全独立作答，不要假设、猜测或迎合任何已有答案。${MATH_ANSWER_RULES}`
             : mode === 'arbitrate'
             ? `你是独立裁决专家。程序发现你的独立答案 candidateAnswer 与草稿 draftAnswer 不一致。请重新严格推导题目并判断哪个正确；如果两个都错，给出你认为正确的答案。草稿或候选答案都可能是错的，不得为了迎合任何一方而改变推导。${MATH_ANSWER_RULES}`
+            : mode === 'multiple'
+            ? `你是多选题复核专家。本题是多选题，必须逐项验证 A、B、C、D 每个选项，返回所有正确选项，不能因为找到一个正确选项就停止；若确认只有一个正确选项，必须逐项排除其余选项后再返回。${MATH_ANSWER_RULES}`
             : mode === 'review'
             ? `你是学习通课程测验与作业的草稿检查助手。请先完全不看 draftAnswer，独立重新思考每道题并给出你的答案；然后核对草稿：只有独立答案与草稿不同且你有充分把握证明草稿错误时才修改，否则保留草稿；草稿为空则填入你的答案。${MATH_ANSWER_RULES}`
             : `你是高等数学等大学课程的严谨解题助手。请先充分思考再作答。${MATH_ANSWER_RULES}`,
@@ -825,14 +827,29 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
     if (savedValid) {
       appendLog(job.id, `第 ${step + 1} 题已有草稿答案，直接复用（不调用 AI）`);
     } else {
-      const answerMap = await askAi([{
+      const aiQuestion = {
         id: 'current', traceId: q.qid, index: step + 1, type: q.qtype, title: q.title,
         options: q.options.map((o) => `${o.letter}、${o.text || '[图片选项]'}`),
         ...(q.images.length ? { images: q.images } : {}),
-      }], client, 'answer', { jobId: job.id, taskId: task.id, taskTitle: task.title });
+      };
+      const ctx = { jobId: job.id, taskId: task.id, taskTitle: task.title };
+      const answerMap = await askAi([aiQuestion], client, q.qtype === 'multiple' ? 'multiple' : 'answer', ctx);
       answer = normalizeObjectiveAnswer(answerMap.current || '', q);
+      if (q.qtype === 'multiple' && answer.length < expectedMin) {
+        appendLog(job.id, `第 ${step + 1} 题是多选题，首次只得到 ${answer || '空'}；自动重新逐项核对 A/B/C/D 全部选项`);
+        const retryMap = await askAi([aiQuestion], client, 'multiple', ctx);
+        const retryAnswer = normalizeObjectiveAnswer(retryMap.current || '', q);
+        if (retryAnswer.length >= expectedMin) {
+          answer = retryAnswer;
+        } else if (retryAnswer.length === 1) {
+          answer = retryAnswer;
+          appendLog(job.id, `第 ${step + 1} 题复核后仍只返回 ${retryAnswer}，先按该答案保存草稿，可用“检查答案”再次核对`);
+        } else if (answer.length === 1) {
+          appendLog(job.id, `第 ${step + 1} 题复核未得到有效答案，保留首次答案 ${answer} 作为草稿，请检查`);
+        }
+      }
     }
-    if (q.qtype === 'multiple' && answer.length < expectedMin) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
+    if (q.qtype === 'multiple' && answer.length === 0) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项（已重试逐项核对多选）`);
     if (q.qtype === 'single' && answer.length !== 1) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项`);
     if (q.qtype === 'judgement' && !['true', 'false'].includes(answer)) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配判断题选项`);
     const isLast = step === q.total - 1;

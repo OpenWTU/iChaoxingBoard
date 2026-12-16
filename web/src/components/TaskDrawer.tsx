@@ -133,7 +133,8 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
                               : trace.mode === 'transcribe_cache' ? '读图缓存'
                                 : trace.mode === 'verify' ? 'Pro盲答'
                                   : trace.mode === 'arbitrate' ? 'Pro裁决'
-                                    : trace.mode === 'review' ? '复查' : '作答'
+                                    : trace.mode === 'review' ? '复查'
+                                      : trace.mode === 'multiple' ? '多选' : '作答'
                           }</span>
                           <span className="ai-trace-title">{trace.question_index ? `第 ${trace.question_index} 题 · ` : ''}{trace.question_title || `记录 #${trace.id}`}</span>
                           <span className="ai-trace-answer">{traceLoading === trace.id ? '读取中…' : trace.error ? '失败' : trace.answer || '—'}</span>
