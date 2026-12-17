@@ -4,6 +4,11 @@
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OpenWTU/iChaoxingBoard.git"
+  },
+  "homepage": "https://github.com/OpenWTU/iChaoxingBoard#readme",
   "engines": {
     "node": ">=22.16.0"
   },

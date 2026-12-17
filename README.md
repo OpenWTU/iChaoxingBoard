@@ -4,6 +4,8 @@
 
 > English: A local-first Chaoxing study dashboard with assignment/exam/chapter tracking, scheduling, reminders, and opt-in AI-assisted drafting. All credentials and learning data stay on your machine.
 
+仓库：[OpenWTU/iChaoxingBoard](https://github.com/OpenWTU/iChaoxingBoard)
+
 项目参考并吸收了 [ICPC Workbench](https://github.com/ZF3373/icpc-workbench) 的今日/计划/日历/同步可观测性思路，以及 [chaoxing-fanya](https://github.com/ymylive/chaoxing-fanya) 的学习通会话、章节任务、视频/文档/阅读/章节测验处理；同时参考了 [chaoxing-todo-dashboard](https://github.com/liulvyuan/chaoxing-todo-dashboard)、[chaoxing-homework-hub](https://github.com/shiliu153/chaoxing-homework-hub) 与 [chaoxing-list](https://github.com/Cooanyh/chaoxing-list) 对学习通作业、考试、课表、通知和课堂活动接口的整理。
 
 ## 现在能做什么
@@ -102,8 +104,8 @@
 环境要求：Node.js ≥ 22.16（使用内置 `node:sqlite`，本项目实测 Node 26.13.1）；npm。
 
 ```bash
-git clone <repo-url> chaoxing-study-dashboard
-cd chaoxing-study-dashboard
+git clone https://github.com/OpenWTU/iChaoxingBoard.git
+cd iChaoxingBoard
 ./start.sh
 # 浏览器打开 http://127.0.0.1:8787
 ```
