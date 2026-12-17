@@ -2,14 +2,20 @@
   "name": "chaoxing-study-dashboard",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
   "workspaces": ["server", "web"],
   "scripts": {
     "dev": "concurrently -n API,WEB -c blue,green \"npm run dev -w server\" \"npm run dev -w web\"",
     "build": "npm run build -w web",
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "test": "npm run test -w server"
+    "test": "npm run test -w server",
+    "check": "npm run typecheck && npm test && npm run build",
+    "clean": "rm -rf web/dist coverage *.tsbuildinfo"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

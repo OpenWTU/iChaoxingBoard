@@ -2,6 +2,8 @@
 
 一个本地优先的学习通（超星）学习工作台：把**作业、考试、章节任务点、课程进度、课表、课堂活动、通知**收进同一个今日视图、任务收件箱和月历，自动排学习时段并动态重排，支持多通道截止提醒与章节任务自动化。
 
+> English: A local-first Chaoxing study dashboard with assignment/exam/chapter tracking, scheduling, reminders, and opt-in AI-assisted drafting. All credentials and learning data stay on your machine.
+
 项目参考并吸收了 [ICPC Workbench](https://github.com/ZF3373/icpc-workbench) 的今日/计划/日历/同步可观测性思路，以及 [chaoxing-fanya](https://github.com/ymylive/chaoxing-fanya) 的学习通会话、章节任务、视频/文档/阅读/章节测验处理；同时参考了 [chaoxing-todo-dashboard](https://github.com/liulvyuan/chaoxing-todo-dashboard)、[chaoxing-homework-hub](https://github.com/shiliu153/chaoxing-homework-hub) 与 [chaoxing-list](https://github.com/Cooanyh/chaoxing-list) 对学习通作业、考试、课表、通知和课堂活动接口的整理。
 
 ## 现在能做什么
@@ -34,7 +36,7 @@
 - 任务页右上角的“已完成成绩”按钮会切换到已完成视图并按分数从高到低排序；顶部汇总已完成考试/作业数、已出分数、平均分、最高分、100 分及以上数量。
 - 已完成作业/考试的分数来自详情页（如“作业报告 100 分”“最终成绩 100 分”）；考试还记录提交时间。已完成记录仍保留在任务详情抽屉里，可查看成绩、完成时间和原页面入口。
 - 课程页每张卡片展示：班级排名 / 总人数、百分比、任务完成数、讨论数、章节学习次数、学习天数；课程详情页有完整的“我的课程排名”面板，并保留所有已完成成绩任务。
-- 排名数据来自学习通“进度统计”，当前账号已同步 7 门课程的排名（2 门暂无任务/暂无排名数据，界面会明确显示暂无数据而不是伪造名次）。
+- 排名数据来自学习通“进度统计”；没有任务或没有排名数据的课程会明确显示暂无数据，不会伪造名次。
 
 ### 自动排程
 
@@ -100,7 +102,8 @@
 环境要求：Node.js ≥ 22.16（使用内置 `node:sqlite`，本项目实测 Node 26.13.1）；npm。
 
 ```bash
-cd .
+git clone <repo-url> chaoxing-study-dashboard
+cd chaoxing-study-dashboard
 ./start.sh
 # 浏览器打开 http://127.0.0.1:8787
 ```
@@ -108,7 +111,7 @@ cd .
 或手动：
 
 ```bash
-npm install
+npm ci
 npm run build
 npm run start -w server
 ```
@@ -138,9 +141,18 @@ data/
 - 账号密码登录可能遇到验证码/滑块；这时改用“Cookie 登录”即可，Cookie 导入后同样支持加密保存与会话校验。
 - `.gitignore` 排除了 `data/` 与 `.env`，不要把 `vault.enc`/`.master.key` 提交进版本库。
 
+### 开源与隐私
+
+- 仓库不包含真实学习通账号、Cookie、AI Key、SQLite 数据库、AI 思考记录或带个人课程/成绩信息的截图。
+- `docs/screenshots/` 默认被忽略；如需发布界面截图，请使用脱敏演示数据，并确认没有教师姓名、课程名、成绩或排名。
+- 部署、环境变量与 systemd 示例见 [docs/CONFIGURATION.md](./docs/CONFIGURATION.md)；安全问题请先阅读 [SECURITY.md](./SECURITY.md)。
+
 ## 结构
 
 ```
+docs/
+  ARCHITECTURE.md        模块、数据流、自动化状态与 AI 追溯
+  CONFIGURATION.md       环境变量、部署与备份
 server/
   src/
     index.ts             Express 服务、静态资源、后台定时任务
@@ -160,12 +172,14 @@ server/
       reminders.ts       截止提醒扫描与去重
       notifier.ts        面板/桌面/企业微信/Server酱/Qmsg/邮箱/Webhook
       automation.ts      章节任务自动化队列、视频/文档/阅读/直播/测验
+      ai/                 AI 提示词与思考记录持久化辅助
     tests/               解析、排程、测验回查单测
 web/
   src/
     pages/               Today / Tasks / Calendar / Courses / Automation / Settings / Connect
     components/          Layout、TaskRow、TaskDrawer、NewTaskModal
     styles.css           课序的纸面工作台视觉系统（支持深色与移动端）
+.github/workflows/ci.yml 类型检查、单测与构建 CI
 ```
 
 技术栈：Node.js 26 + TypeScript + Express + `node:sqlite`；React 19 + Vite 7 + Day.js + Lucide Icons；无 ORM、无额外运行时服务。
@@ -216,12 +230,10 @@ PATCH  /api/settings/general
 ## 测试
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+npm run check
 ```
 
-当前单测覆盖解析器、字体加密测验的题型识别/已提交保护、图片题图片收集（含小图标过滤）、独立逐题作业单选/多选解析、自动排程（截止优先、手动锁定块保留、重排去重）。真实同步、图片下载和多模态图片题已用当前学习通账号做过验证；**AI 自动作答默认只保存草稿，不自动提交**，请在核对草稿后手动交卷。
+`npm run check` 会依次运行服务端与前端类型检查、单元测试和前端构建。当前单测覆盖解析器、字体加密测验的题型识别/已提交保护、图片题图片收集（含小图标过滤）、独立逐题作业单选/多选/判断题解析、自动排程（截止优先、手动锁定块保留、重排去重）以及自动化旧记录归档。**AI 自动作答默认只保存草稿，不自动提交**，请在核对草稿后手动交卷。
 
 ## 后续上服务器
 
@@ -234,7 +246,7 @@ npm run build
 
 ## 许可与致谢
 
-项目以 GPL-3.0 兼容方式发布，许可证见 [LICENSE](./LICENSE)。界面与工作台结构受到 ICPC Workbench 启发；学习通登录/章节/自动学习相关接口与字体映射表来自 chaoxing-fanya（GPL-3.0）及其上游项目；作业、考试、课表、通知、课堂活动接口实现参考了上面列出的开源项目。使用前请遵守所在学校与学习通平台的使用规则，账号凭据与风险由使用者自行保管。
+项目以 GPL-3.0-only 发布，许可证见 [LICENSE](./LICENSE)，第三方来源与字体映射表说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。界面与工作台结构受到 ICPC Workbench 启发；学习通登录/章节/自动学习相关接口与字体映射表来自 chaoxing-fanya（GPL-3.0）及其上游项目；作业、考试、课表、通知、课堂活动接口实现参考了上面列出的开源项目。使用前请遵守所在学校与学习通平台的使用规则，账号凭据与风险由使用者自行保管。
 
 图片题与自动答题思路另外参考了：
 
