@@ -12,7 +12,9 @@ server (Express)
   ├─ chaoxing/       学习通 HTTP 会话与页面解析
   ├─ services/sync   课程、作业、考试、章节、课表、通知同步
   ├─ services/planner 自动排程与动态重排
-  ├─ services/automation 章节/作业自动化队列
+  ├─ services/automation 章节/作业/考试自动化队列
+  ├─ services/ai     统一 AI 请求、答案规范化、图片转录/复查与追踪
+  ├─ services/exam   考试入口、题面解析、逐题保存与交卷
   ├─ services/reminders + notifier 提醒与推送
   ├─ vault.ts        AES-256-GCM 本地凭据库
   └─ db.ts           SQLite schema 与访问辅助
@@ -51,6 +53,7 @@ data/study.db + data/vault.enc + data/.master.key
 
 ## AI 作答与追溯
 
+- 作业、章节测验与考试共用 `services/ai/ask.ts` 的 OpenAI 兼容请求、多模态图片分组和 `ai_traces` 记录；答案规范化统一在 `services/ai/answer.ts`。
 - 正常做题使用配置的模型（默认 `deepseek-flash`），请求强制开启 DeepSeek 思考模式。
 - 检查答案时，图片题先由 `deepseek-flash` 转录为 LaTeX 文本并缓存到 `ai_transcriptions`，再由 `deepseek-v4-pro` 独立盲答；仅当结果与当前草稿不一致时才进行第二轮裁决。
 - `ai_traces` 保存每道题的题目、选项、图片索引、模型、请求、原始输出、`reasoning_content`、usage、耗时和最终答案。
@@ -63,4 +66,4 @@ data/study.db + data/vault.enc + data/.master.key
 
 ## 测试
 
-单元测试位于 `server/src/tests/`，覆盖解析器、章节任务点、作业题型、自动排程、自动化状态归档等纯逻辑。`npm run check` 会运行类型检查、测试和前端构建。
+单元测试位于 `server/src/tests/`，覆盖解析器、考试入口与题面解析、章节任务点、作业题型、答案规范化、自动排程、自动化状态归档等纯逻辑。`npm run check` 会运行类型检查、测试和前端构建。

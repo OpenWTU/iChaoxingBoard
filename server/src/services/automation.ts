@@ -11,21 +11,17 @@ import { vault } from '../vault.ts';
 import { nowIso } from '../time.ts';
 import { notifyInApp } from './notifier.ts';
 import { buildAutoPlan } from './planner.ts';
-import { insertAiTrace, resolveAiTraceContext, saveAiTraceImage } from './ai/trace.ts';
 import type { AiTraceContext } from './ai/trace.ts';
-import { buildSystemPrompt } from './ai/prompts.ts';
+import type { AiConfig, AiQuestion as ParsedQuestion } from './ai/types.ts';
+import { askAi } from './ai/ask.ts';
+import { reviewDraftWithPro } from './ai/review.ts';
+import { answerQuestion, normalizeAnswer } from './ai/answer.ts';
+import { extractImageUrls } from '../chaoxing/images.ts';
+import { ManualRequired, AwaitingSubmit } from './errors.ts';
+import { processExam } from './exam.ts';
+export { askAi, reviewDraftWithPro };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-class ManualRequired extends Error {
-  constructor(message: string) { super(message); this.name = 'ManualRequired'; }
-}
-
-class AwaitingSubmit extends Error {
-  constructor(message: string) { super(message); this.name = 'AwaitingSubmit'; }
-}
-
-interface AiConfig { enabled?: boolean; endpoint?: string; apiKey?: string; model?: string; autoSubmit?: boolean; thinking?: boolean }
 
 export interface AutomationJob {
   id: number; task_id: string | null; kind: string; title: string; status: string;
@@ -163,49 +159,6 @@ async function processLive(client: ChaoxingClient, course: CourseRow, job: Chapt
   if (res.text.trim() !== '@success') throw new ManualRequired('直播时长提交未确认，请手动确认直播状态');
 }
 
-interface ParsedQuestion {
-  id: string; type: 'single' | 'multiple' | 'judgement' | 'completion' | 'shortanswer' | 'unknown';
-  title: string; options: string[]; images?: string[]; draftAnswer?: string; candidateAnswer?: string;
-  index?: number; traceId?: string;
-}
-
-const IMAGE_BASE_URL = 'https://mooc1.chaoxing.com/mooc-ans/';
-
-function normalizeImageUrl(src: string): string | null {
-  const raw = src.trim();
-  if (!raw || /^javascript:/i.test(raw)) return null;
-  if (/^data:image\/(?:svg\+xml|image\/svg\+xml)/i.test(raw)) return null;
-  if (raw.startsWith('data:image/')) return raw;
-  if (/^data:/i.test(raw)) return null;
-  try {
-    const url = raw.startsWith('//') ? `https:${raw}` : new URL(raw, IMAGE_BASE_URL).toString();
-    return /^https?:\/\//i.test(url) ? url : null;
-  } catch { return null; }
-}
-
-/** 提取题干/选项里的内容图片；只收图片地址，真正下载与转 base64 在调用多模态接口时进行。 */
-function extractImageUrls($: cheerio.CheerioAPI, root: any): string[] {
-  const out = new Set<string>();
-  $(root).find('img').each((_, el) => {
-    const img = $(el);
-    const width = Number(img.attr('width') || 0);
-    const height = Number(img.attr('height') || 0);
-    if ((width && width <= 16) || (height && height <= 16)) return;
-    const src = img.attr('data-src') || img.attr('data-original') || img.attr('src') || '';
-    const url = normalizeImageUrl(src);
-    if (url) out.add(url);
-  });
-  // 少数题目用 div 的背景图放公式或图片
-  $(root).find('[style*="url("]').each((_, el) => {
-    const style = $(el).attr('style') || '';
-    for (const match of style.matchAll(/url\(["']?([^"')]+)["']?\)/gi)) {
-      const url = normalizeImageUrl(match[1]);
-      if (url) out.add(url);
-    }
-  });
-  return [...out].slice(0, 8);
-}
-
 export function parseQuizQuestions(html: string): { form: Record<string, string>; questions: ParsedQuestion[]; answers: Record<string, string> } {
   const $ = cheerio.load(html);
   const hasSecretFont = /id=["']cxSecretStyle["']/i.test(html);
@@ -274,312 +227,6 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
   });
   fields.answerwqbid = questions.map((q) => `${q.id},`).join('');
   return { form: fields, questions, answers };
-}
-
-async function questionImageToDataUrl(client: ChaoxingClient | undefined, url: string): Promise<string> {
-  if (url.startsWith('data:image/')) {
-    if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|bmp)/i.test(url)) throw new Error('图片格式不支持');
-    if (url.length > 5.5 * 1024 * 1024) throw new Error('图片过大（>4MB）');
-    return url;
-  }
-  if (!client) throw new Error('缺少可下载图片的登录会话');
-  const image = await client.fetchBinary(url);
-  if (image.buffer.length > 4 * 1024 * 1024) throw new Error('图片过大（>4MB）');
-  if (!/^image\/(?:png|jpeg|jpg|webp|gif|bmp)/i.test(image.contentType)) throw new Error('图片格式不支持');
-  const mime = image.contentType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : image.contentType;
-  return `data:${mime};base64,${image.buffer.toString('base64')}`;
-}
-
-function messageText(data: any): string {
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((part: any) => typeof part === 'string' ? part : part?.text || '').join('');
-  return '';
-}
-
-export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient, mode: 'answer' | 'review' | 'transcribe' | 'verify' | 'arbitrate' | 'multiple' = 'answer', traceCtx?: AiTraceContext): Promise<Record<string, string>> {
-  const cfg = vault.get<AiConfig>('ai', {});
-  if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('自动答题需要 AI，但尚未配置 AI 接口');
-  const endpoint = cfg.endpoint.replace(/\/+$/, '');
-  const model = traceCtx?.modelOverride || cfg.model || 'deepseek-chat';
-  const useThinking = true; // 做题/转录/复查统一强制开启 DeepSeek 思考模式
-  const trace = resolveAiTraceContext(traceCtx);
-  const traceTaskId = trace.taskId;
-  const traceTaskTitle = trace.taskTitle;
-  const out: Record<string, string> = {};
-
-  // 图片题按单题发送，避免多题多图时图片与题目错位；纯文本题仍然合批，减少请求次数。
-  const groups: ParsedQuestion[][] = [];
-  let textBatch: ParsedQuestion[] = [];
-  for (const q of questions) {
-    if (q.images?.length) {
-      if (textBatch.length) { groups.push(textBatch); textBatch = []; }
-      groups.push([q]);
-    } else {
-      textBatch.push(q);
-    }
-  }
-  if (textBatch.length) groups.push(textBatch);
-
-  for (const group of groups) {
-    const startedAt = Date.now();
-    const imageDataUrls: string[] = [];
-    const imageFiles: string[] = [];
-    const traceImagesByQid: Record<string, Array<{ url: string; file: string }>> = {};
-    const payloadQuestions: Array<Record<string, any>> = [];
-    for (const q of group) {
-      const loaded: string[] = [];
-      const questionTraceImages: Array<{ url: string; file: string }> = [];
-      let failed = 0;
-      for (const url of (q.images || []).slice(0, 6)) {
-        try {
-          const dataUrl = await questionImageToDataUrl(client, url);
-          const file = saveAiTraceImage(dataUrl);
-          loaded.push(dataUrl);
-          imageFiles.push(file);
-          if (file) questionTraceImages.push({ url, file });
-        }
-        catch { failed++; }
-      }
-      if ((q.images || []).length && loaded.length === 0) {
-        throw new ManualRequired('题目含图片，但图片下载失败或格式/大小不支持，需要人工查看原题');
-      }
-      traceImagesByQid[q.id] = questionTraceImages;
-      const imageIndexes = loaded.map((_, i) => imageDataUrls.length + i);
-      imageDataUrls.push(...loaded);
-      payloadQuestions.push({
-        id: q.id, type: q.type, title: q.title || '（图片题）',
-        options: q.options.length ? q.options : ['（选项以图片为准）'],
-        ...((mode === 'review' || mode === 'arbitrate') && q.draftAnswer !== undefined ? { draftAnswer: q.draftAnswer } : {}),
-        ...(mode === 'arbitrate' && q.candidateAnswer !== undefined ? { candidateAnswer: q.candidateAnswer } : {}),
-        ...(q.images?.length ? { imageIndexes, ...(failed ? { imageLoadFailed: failed } : {}) } : {}),
-      });
-    }
-    const userText = JSON.stringify(payloadQuestions)
-      + (imageDataUrls.length ? `\n\n已附带 ${imageDataUrls.length} 张题目图片，图片按 imageIndexes 的顺序排列（第一张编号为 0）。请查看图片里的题干、选项和公式后再作答。` : '');
-    const userContent: any = imageDataUrls.length
-      ? [{ type: 'text', text: userText }, ...imageDataUrls.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } }))]
-      : userText;
-    const basePayload = {
-      model, temperature: 0.1,
-      ...(useThinking ? { thinking: { type: 'enabled' } } : {}),
-      messages: [
-        {
-          role: 'system',
-          content: buildSystemPrompt(mode),
-        },
-        { role: 'user', content: userContent },
-      ],
-    };
-    const callApi = (withJsonFormat: boolean) => fetch(`${endpoint}/chat/completions`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ ...basePayload, ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}) }),
-      signal: AbortSignal.timeout(120_000),
-    });
-    // DeepSeek/OpenAI 兼容接口的强制 JSON 模式；不支持的第三方接口回退到普通 JSON 提示。
-    let usedJsonFormat = true;
-    let res = await callApi(true);
-    let errorDetail = '';
-    if (!res.ok) {
-      try { errorDetail = (await res.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
-      if (res.status === 400) {
-        const retry = await callApi(false);
-        if (retry.ok) {
-          res = retry;
-          usedJsonFormat = false;
-        } else {
-          let retryDetail = '';
-          try { retryDetail = (await retry.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
-          res = retry;
-          errorDetail = `${errorDetail}${retryDetail ? ` / 无 JSON 模式重试：${retryDetail}` : ''}`;
-        }
-      }
-    }
-    if (!res.ok) {
-      if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}。请把 AI 模型换成支持图片输入的版本（如 deepseek-flash、gpt-4o、qwen-vl 等）`);
-      throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}`);
-    }
-    const data: any = await res.json();
-    const rawMessage = data?.choices?.[0]?.message || {};
-    const rawContent = messageText(data);
-    const text = rawContent.replace(/```json|```/gi, '').trim();
-    const reasoning = typeof rawMessage.reasoning_content === 'string' ? rawMessage.reasoning_content : '';
-    const finishReason = data?.choices?.[0]?.finish_reason ?? null;
-    const usage = data?.usage || {};
-    const modelUsed = String(data?.model || model);
-    let parsed: any = null;
-    try { parsed = JSON.parse(text); } catch {
-      const m = text.match(/\[[\s\S]*\]/) || text.match(/\{[\s\S]*\}/);
-      if (m) { try { parsed = JSON.parse(m[0]); } catch { parsed = null; } }
-    }
-    if (parsed && !Array.isArray(parsed)) {
-      if (Array.isArray(parsed.answers)) parsed = parsed.answers;
-      else if (parsed.answers && typeof parsed.answers === 'object') parsed = Object.entries(parsed.answers).map(([id, answer]) => ({ id, answer }));
-      else if (parsed.id && parsed.answer !== undefined) parsed = [parsed];
-    }
-    const parseError = Array.isArray(parsed) ? null : `AI 返回内容不是可解析的 JSON 对象：${text.slice(0, 160).replace(/\s+/g, ' ')}`;
-    const parsedItems: any[] = Array.isArray(parsed) ? parsed : [];
-    const answerById = new Map<string, string>();
-    for (const item of parsedItems) if (item?.id && item?.answer !== undefined) answerById.set(String(item.id), String(item.answer));
-
-    const fileByDataUrl = new Map(imageDataUrls.map((url, i) => [url, imageFiles[i] || '']));
-    const traceMessages = basePayload.messages.map((message: any) => {
-      if (typeof message.content === 'string') return message;
-      return {
-        ...message,
-        content: message.content.map((part: any) => part.type === 'image_url'
-          ? { ...part, image_url: { ...part.image_url, url: `local:${fileByDataUrl.get(part.image_url?.url) || ''}` } }
-          : part),
-      };
-    });
-    const traceRequest = {
-      model, temperature: 0.1, ...(useThinking ? { thinking: { type: 'enabled' } } : {}),
-      ...(usedJsonFormat ? { response_format: { type: 'json_object' } } : {}), messages: traceMessages,
-    };
-    const traceResponse = {
-      model: modelUsed, finish_reason: finishReason,
-      message: { role: rawMessage.role || 'assistant', content: rawMessage.content ?? null, reasoning_content: reasoning },
-      usage,
-    };
-    const durationMs = Date.now() - startedAt;
-    for (const question of group) {
-      insertAiTrace({
-        job_id: traceCtx?.jobId ?? null, task_id: traceTaskId, task_title: traceTaskTitle, mode,
-        question_index: question.index ?? null, question_id: question.traceId || question.id,
-        question_type: question.type, question_title: question.title, options_json: JSON.stringify(question.options),
-        images_json: JSON.stringify(traceImagesByQid[question.id] || []), draft_answer: question.draftAnswer ?? null,
-        answer: answerById.get(question.id) ?? null, raw_answer: answerById.get(question.id) ?? null,
-        model: modelUsed, reasoning, content: rawContent, request_json: JSON.stringify(traceRequest),
-        response_json: JSON.stringify(traceResponse), usage_json: JSON.stringify(usage),
-        finish_reason: finishReason, error: parseError, created_at: nowIso(), duration_ms: durationMs,
-      });
-    }
-    if (!Array.isArray(parsed)) {
-      // 复查阶段某一道题格式异常时不影响其他题，保留该题草稿由用户核对。
-      if (mode === 'review') continue;
-      throw new ManualRequired(parseError || 'AI 返回的答案不是可解析的 JSON 数组');
-    }
-    for (const item of parsedItems) if (item?.id && item?.answer !== undefined) out[String(item.id)] = String(item.answer);
-  }
-  return out;
-}
-
-function transcriptionFingerprint(question: ParsedQuestion): string {
-  return crypto.createHash('sha256').update(JSON.stringify({
-    type: question.type, title: question.title, options: question.options, images: question.images || [],
-  })).digest('hex');
-}
-
-function normalizeReviewAnswer(answer: string | undefined, question: ParsedQuestion): string {
-  const raw = String(answer ?? '').trim();
-  if (!raw) return '';
-  if (question.type === 'judgement') {
-    if (/^(true|对|正确|是|√|1|a)(?:[。.,，、\s]|$)/i.test(raw)) return 'true';
-    if (/^(false|错|错误|否|×|0|b)(?:[。.,，、\s]|$)/i.test(raw)) return 'false';
-    return '';
-  }
-  const allowed = new Set<string>();
-  for (const option of question.options) {
-    const match = /^([A-Z])[、.．:：\s]/.exec(option);
-    if (match) allowed.add(match[1]);
-  }
-  if (!allowed.size) for (let i = 0; i < question.options.length; i++) allowed.add(String.fromCharCode(65 + i));
-  const letters = (raw.toUpperCase().match(/[A-Z]/g) || []).filter((letter) => allowed.has(letter));
-  if (question.type === 'multiple') return [...new Set(letters)].sort().join('');
-  return letters[0] || '';
-}
-
-/**
- * 手动检查答案（Pro）：
- * 1. 图片题先用 flash 读图转录为 LaTeX 文本，并按 task/question/图片指纹缓存，后续复用；
- * 2. Pro 先盲答（不传草稿答案），程序比较 Pro 独立结果与草稿；
- * 3. 只有不一致的题才第二次调用 Pro 进行裁决修改。
- * 注意：ai_transcriptions 只缓存“图片转题目文字”，不缓存答案；每次检查都会重新调用 Pro，
- * 不会从 ai_traces 或历史检查结果里取答案复用。
- */
-export async function reviewDraftWithPro(questions: ParsedQuestion[], client: ChaoxingClient | undefined, traceCtx?: AiTraceContext): Promise<Record<string, string>> {
-  const cfg = vault.get<AiConfig>('ai', {});
-  const flashModel = cfg.model || 'deepseek-flash';
-  const proModel = 'deepseek-v4-pro';
-  const trace = resolveAiTraceContext(traceCtx);
-  const traceTaskId = trace.taskId;
-  const traceTaskTitle = trace.taskTitle;
-  const cacheScope = traceTaskId || (traceCtx?.jobId ? `job:${traceCtx.jobId}` : null);
-  const result: Record<string, string> = {};
-
-  for (const question of questions) {
-    let proQuestion: ParsedQuestion = question;
-    if (question.images?.length) {
-      const questionCacheId = question.traceId || question.id;
-      const fingerprint = transcriptionFingerprint(question);
-      const cached = cacheScope
-        ? get<{ transcription: string; model?: string }>(
-          'SELECT transcription, model FROM ai_transcriptions WHERE task_id = ? AND question_id = ? AND image_fingerprint = ?',
-          cacheScope, questionCacheId, fingerprint)
-        : undefined;
-      let transcription = cached?.transcription?.trim() || '';
-      if (transcription) {
-        insertAiTrace({
-          job_id: traceCtx?.jobId ?? null, task_id: traceTaskId, task_title: traceTaskTitle, mode: 'transcribe_cache',
-          question_index: question.index ?? null, question_id: questionCacheId, question_type: question.type,
-          question_title: question.title, options_json: JSON.stringify(question.options),
-          images_json: JSON.stringify((question.images || []).map((url) => ({ url, file: '' }))),
-          draft_answer: null, answer: transcription, raw_answer: transcription, model: 'cache',
-          reasoning: '', content: transcription, request_json: JSON.stringify({ cached: true, fingerprint, images: question.images || [] }),
-          response_json: JSON.stringify({ transcription }), usage_json: '{}', finish_reason: 'cache', error: null,
-          created_at: nowIso(), duration_ms: 0,
-        });
-      } else {
-        const transcribed = await askAi([{
-          id: question.id, type: question.type, title: question.title, options: question.options,
-          images: question.images, index: question.index, traceId: question.traceId,
-        }], client, 'transcribe', { ...traceCtx, modelOverride: flashModel });
-        transcription = String(transcribed[question.id] || '').trim();
-        if (!transcription) throw new ManualRequired(`第 ${question.index ?? '?'} 题图片转录失败，无法交给 Pro 检查`);
-        if (cacheScope) {
-          const now = nowIso();
-          run(`INSERT INTO ai_transcriptions(task_id, question_id, image_fingerprint, transcription, model, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(task_id, question_id, image_fingerprint) DO UPDATE SET
-              transcription = excluded.transcription, model = excluded.model, updated_at = excluded.updated_at`,
-            cacheScope, questionCacheId, fingerprint, transcription, flashModel, now, now);
-        }
-      }
-      const hasImageOptions = question.options.some((option) => option.includes('[图片选项]'));
-      const options = hasImageOptions
-        ? question.options.map((_, index) => `${String.fromCharCode(65 + index)}、选项内容见转录文本`)
-        : question.options;
-      proQuestion = {
-        ...question,
-        title: `【图片题转录】第 ${question.index ?? '?'} 题：${transcription}`,
-        options,
-        images: undefined,
-      };
-    }
-
-    // 第一轮：Pro 盲答，不传入 flash 的草稿答案，避免锚定。
-    const { draftAnswer: _draftAnswer, candidateAnswer: _candidateAnswer, ...blindQuestion } = proQuestion;
-    const verified = await askAi([blindQuestion], client, 'verify', { ...traceCtx, modelOverride: proModel });
-    const verifyRaw = String(verified[question.id] ?? '');
-    const draftNorm = normalizeReviewAnswer(question.draftAnswer, question);
-    const verifyNorm = normalizeReviewAnswer(verifyRaw, question);
-    if (verifyNorm && verifyNorm === draftNorm) {
-      result[question.id] = verifyRaw || question.draftAnswer || '';
-      continue;
-    }
-    if (!draftNorm && verifyNorm) {
-      result[question.id] = verifyRaw;
-      continue;
-    }
-    // 第二轮：仅对结果不一致或 Pro 未能给出有效答案的题，交给 Pro 结合两个候选裁决修改。
-    const arbitrated = await askAi([{
-      ...proQuestion,
-      draftAnswer: question.draftAnswer ?? '',
-      candidateAnswer: verifyRaw,
-    }], client, 'arbitrate', { ...traceCtx, modelOverride: proModel });
-    result[question.id] = String(arbitrated[question.id] ?? verifyRaw ?? question.draftAnswer ?? '');
-  }
-  return result;
 }
 
 async function processQuiz(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>, jobId: number): Promise<void> {
@@ -718,16 +365,7 @@ function homeworkNextUrl(work: HomeworkQuestion['work'], index: number): string 
 }
 
 export function normalizeObjectiveAnswer(answer: string, q: HomeworkQuestion): string {
-  if (q.qtype === 'judgement') {
-    const value = String(answer || '').trim().toLowerCase();
-    if (/^(true|对|正确|是|√|1|a)(?:[。.,，、\s]|$)/i.test(value)) return 'true';
-    if (/^(false|错|错误|否|×|0|b)(?:[。.,，、\s]|$)/i.test(value)) return 'false';
-    return '';
-  }
-  const allowed = new Set(q.options.map((o) => o.letter));
-  const letters = [...new Set(String(answer || '').toUpperCase().match(/[A-H]/g) || [])].filter((l) => allowed.has(l)).sort();
-  if (q.qtype === 'single') return letters[0] || '';
-  return letters.join('');
+  return normalizeAnswer(answer, q.qtype, q.options.map((option) => option.letter));
 }
 
 /**
@@ -778,20 +416,9 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
         ...(q.images.length ? { images: q.images } : {}),
       };
       const ctx = { jobId: job.id, taskId: task.id, taskTitle: task.title };
-      const answerMap = await askAi([aiQuestion], client, q.qtype === 'multiple' ? 'multiple' : 'answer', ctx);
-      answer = normalizeObjectiveAnswer(answerMap.current || '', q);
+      answer = await answerQuestion(aiQuestion, client, ctx, q.options.map((o) => o.letter));
       if (q.qtype === 'multiple' && answer.length < expectedMin) {
-        appendLog(job.id, `第 ${step + 1} 题是多选题，首次只得到 ${answer || '空'}；自动重新逐项核对 A/B/C/D 全部选项`);
-        const retryMap = await askAi([aiQuestion], client, 'multiple', ctx);
-        const retryAnswer = normalizeObjectiveAnswer(retryMap.current || '', q);
-        if (retryAnswer.length >= expectedMin) {
-          answer = retryAnswer;
-        } else if (retryAnswer.length === 1) {
-          answer = retryAnswer;
-          appendLog(job.id, `第 ${step + 1} 题复核后仍只返回 ${retryAnswer}，先按该答案保存草稿，可用“检查答案”再次核对`);
-        } else if (answer.length === 1) {
-          appendLog(job.id, `第 ${step + 1} 题复核未得到有效答案，保留首次答案 ${answer} 作为草稿，请检查`);
-        }
+        appendLog(job.id, `第 ${step + 1} 题是多选题，复核后仍只得到 ${answer || '空'}，可用“检查答案”再次核对`);
       }
     }
     if (q.qtype === 'multiple' && answer.length === 0) throw new ManualRequired(`第 ${step + 1} 题 AI 答案无法匹配选项（已重试逐项核对多选）`);
@@ -1165,7 +792,14 @@ async function processJob(job: AutomationJob, client: ChaoxingClient): Promise<v
     await processHomework(client, task, job);
     return;
   }
-  if (task.kind === 'exam') throw new ManualRequired('考试自动作答受限于手机端或人脸验证，已转人工处理');
+  if (task.kind === 'exam') {
+    await processExam(client, task, {
+      jobId: job.id,
+      log: (line) => appendLog(job.id, line),
+      progress: (value) => jobProgress(job.id, value),
+    });
+    return;
+  }
   if (task.kind === 'activity' || task.kind === 'live') throw new ManualRequired('课堂活动/直播签到需要实时令牌，已转人工处理');
   throw new ManualRequired('该类型暂未配置自动处理器');
 }

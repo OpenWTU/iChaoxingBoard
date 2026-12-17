@@ -67,8 +67,8 @@ export default function TaskRow({ task, onOpen }: Props) {
           <span className={cx('deadline-pill', task.overdue && 'urgent', task.dueSoon && 'soon')}>{countdownLabel(task.deadline)}</span>
         )}
         <div className="row-actions">
-          {(task.kind === 'chapter' || task.kind === 'homework') && !completed && (
-            <button className="mini-icon-btn hide-mobile" title={task.kind === 'homework' ? 'AI 作答并保存（不自动提交）' : '自动处理这一章（测验只保存草稿）'} onClick={async (e) => {
+          {(task.kind === 'chapter' || task.kind === 'homework' || task.kind === 'exam') && !completed && (
+            <button className="mini-icon-btn hide-mobile" title={task.kind === 'exam' ? 'AI 自动考试（按设置自动交卷）' : task.kind === 'homework' ? 'AI 作答并保存（不自动提交）' : '自动处理这一章（测验只保存草稿）'} onClick={async (e) => {
               e.stopPropagation();
               try { await fetch('/api/automation/enqueue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: task.id }) }); toast('已加入自动化队列', 'success'); bump(); }
               catch { toast('加入队列失败', 'error'); }

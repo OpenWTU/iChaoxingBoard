@@ -114,7 +114,7 @@ export default function AutomationPage() {
 
       <div className="info-banner">
         <Info size={16} />
-        <div><b>它会怎么工作：</b>默认安全模式：章节测验与独立逐题作业都会逐题 AI 作答并保存为草稿，最后一题也仅保存，不提交试卷/作业；作业队列会停在“待手动提交”，你核对后可直接点该条目的“提交”（等同学习通提交按钮）或去原页面提交。只有在设置 → AI 答题里显式打开“允许 AI 自动提交”才会自动交卷。题干或选项中的图片会自动下载并交给多模态 AI 识别；分组任务、主观/编程题、正式考试与课堂签到遇到限制时会转人工。</div>
+        <div><b>它会怎么工作：</b>默认安全模式：章节测验与独立逐题作业都会逐题 AI 作答并保存为草稿，最后一题也仅保存，不提交试卷/作业；作业队列会停在“待手动提交”，你核对后可直接点该条目的“提交”（等同学习通提交按钮）或去原页面提交。只有在设置 → AI 答题里显式打开“允许 AI 自动提交”才会自动交卷。考试任务会进入考试入口、逐题 AI 作答并保存，开启自动提交后自动交卷；考试需要滑块验证码、人脸核验、特殊限制或遇到主观/编程题时会转人工。题干或选项中的图片会自动下载并交给多模态 AI 识别。</div>
       </div>
 
       <div className="auto-status-grid">
@@ -209,7 +209,8 @@ export default function AutomationPage() {
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">文档与阅读任务</div><div className="agenda-item-sub">调用学习通任务点接口并确认完成状态</div></div></div>
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">章节测验</div><div className="agenda-item-sub">解析题目 → AI 作答 → 默认保存草稿，等待你手动提交</div></div></div>
               <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">独立逐题作业</div><div className="agenda-item-sub">单选/多选逐题 AI 作答并保存草稿，默认不提交；图片题送多模态模型</div></div></div>
-              <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">验证码、正式考试、主观/编程题、分组任务、人脸核验、实时签到等</div></div></div>
+              <div className="agenda-item"><CircleCheck size={15} color="var(--green)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">考试</div><div className="agenda-item-sub">进入考试 → 逐题 AI 作答 → 保存 → 按设置自动交卷；限时和开考时间由服务端校验</div></div></div>
+              <div className="agenda-item"><TriangleAlert size={15} color="var(--orange)" style={{ flex: '0 0 auto' }} /><div><div className="agenda-item-title">需要人工接管</div><div className="agenda-item-sub">滑块验证码、主观/编程题、分组任务、人脸核验、实时签到等</div></div></div>
             </div>
           </section>
           <section className="panel">

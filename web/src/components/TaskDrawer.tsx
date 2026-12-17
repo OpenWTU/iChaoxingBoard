@@ -163,9 +163,9 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
         </div>
         {data && (
           <div className="drawer-foot">
-            {(data.task.kind === 'chapter' || data.task.kind === 'homework') && !data.task.completed && (
+            {(data.task.kind === 'chapter' || data.task.kind === 'homework' || data.task.kind === 'exam') && !data.task.completed && (
               <button className="btn btn-primary btn-sm" disabled={busy !== ''} onClick={() => void enqueue()}>
-                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'homework' ? 'AI 作答并保存' : '自动学习这一章'}
+                <Cpu size={14} /> {busy === 'auto' ? '加入中…' : data.task.kind === 'exam' ? 'AI 自动考试' : data.task.kind === 'homework' ? 'AI 作答并保存' : '自动学习这一章'}
               </button>
             )}
             {data.task.kind === 'homework' && !data.task.completed && (
