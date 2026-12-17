@@ -1,9 +1,6 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
-import { DATA_DIR } from '../config.ts';
 import { getChaoxingClient } from './session.ts';
 import { ChaoxingClient } from '../chaoxing/client.ts';
 import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
@@ -14,6 +11,9 @@ import { vault } from '../vault.ts';
 import { nowIso } from '../time.ts';
 import { notifyInApp } from './notifier.ts';
 import { buildAutoPlan } from './planner.ts';
+import { insertAiTrace, resolveAiTraceContext, saveAiTraceImage } from './ai/trace.ts';
+import type { AiTraceContext } from './ai/trace.ts';
+import { buildSystemPrompt } from './ai/prompts.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -297,57 +297,15 @@ function messageText(data: any): string {
   return '';
 }
 
-export interface AiTraceContext { jobId?: number; taskId?: string | null; taskTitle?: string; modelOverride?: string }
-
-function saveAiTraceImage(dataUrl: string): string {
-  const match = /^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
-  if (!match) return '';
-  const rawType = match[1].toLowerCase();
-  const ext = rawType === 'jpeg' ? 'jpg' : rawType === 'svg+xml' ? 'svg' : rawType;
-  const buffer = Buffer.from(match[2], 'base64');
-  const sha = crypto.createHash('sha256').update(buffer).digest('hex');
-  const dir = path.join(DATA_DIR, 'ai-traces', 'media');
-  fs.mkdirSync(dir, { recursive: true });
-  const filename = `${sha}.${ext}`;
-  const absolute = path.join(dir, filename);
-  if (!fs.existsSync(absolute)) fs.writeFileSync(absolute, buffer);
-  return `ai-traces/media/${filename}`;
-}
-
-function insertAiTrace(row: {
-  job_id: number | null; task_id: string | null; task_title: string; mode: string; question_index: number | null;
-  question_id: string | null; question_type: string; question_title: string; options_json: string; images_json: string;
-  draft_answer: string | null; answer: string | null; raw_answer: string | null; model: string; reasoning: string; content: string;
-  request_json: string; response_json: string; usage_json: string; finish_reason: string | null; error: string | null;
-  created_at: string; duration_ms: number;
-}): void {
-  try {
-    run(`INSERT INTO ai_traces(job_id, task_id, task_title, mode, question_index, question_id, question_type, question_title,
-        options_json, images_json, draft_answer, answer, raw_answer, model, reasoning, content, request_json, response_json,
-        usage_json, finish_reason, error, created_at, duration_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      row.job_id, row.task_id, row.task_title, row.mode, row.question_index, row.question_id, row.question_type, row.question_title,
-      row.options_json, row.images_json, row.draft_answer, row.answer, row.raw_answer, row.model, row.reasoning, row.content,
-      row.request_json, row.response_json, row.usage_json, row.finish_reason, row.error, row.created_at, row.duration_ms);
-  } catch (error) {
-    console.error('[ai-trace] 写入失败', (error as Error).message);
-  }
-}
-
-const MATH_ANSWER_RULES = '只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"答案"}]}。单选题返回单字母；多选题必须逐项检查每个选项，返回所有正确选项的大写字母并按字母顺序拼接（例如 ABD），不能找到一个正确选项就停止；若确认只有一个选项正确，也要逐项排除其余选项后再返回单个字母。判断题返回 true 或 false，填空题/简答题返回简洁答案文本。题目和选项可能是图片，图片按 imageIndexes 提供，请仔细识别题干、选项与公式。单选题要核对每个选项；判断题要严格核对定义、条件、反例以及“一个/所有/存在/+C”等限定，若题目表述比教材严格结论更强或遗漏必要限定，应判错；特别注意“原函数/不定积分/通解”是整体概念，若题目只说成某一个代表元而未加“一个”或未写“+C”，应按错误判断。无法识别时 answer 返回空字符串，禁止猜测。';
-
 export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient, mode: 'answer' | 'review' | 'transcribe' | 'verify' | 'arbitrate' | 'multiple' = 'answer', traceCtx?: AiTraceContext): Promise<Record<string, string>> {
   const cfg = vault.get<AiConfig>('ai', {});
   if (!cfg.enabled || !cfg.apiKey || !cfg.endpoint) throw new ManualRequired('自动答题需要 AI，但尚未配置 AI 接口');
   const endpoint = cfg.endpoint.replace(/\/+$/, '');
   const model = traceCtx?.modelOverride || cfg.model || 'deepseek-chat';
   const useThinking = true; // 做题/转录/复查统一强制开启 DeepSeek 思考模式
-  let traceTaskId = traceCtx?.taskId ?? null;
-  let traceTaskTitle = traceCtx?.taskTitle ?? '';
-  if (!traceTaskId && traceCtx?.jobId) {
-    const traceJob = get<{ task_id: string | null; title: string }>('SELECT task_id, title FROM automation_jobs WHERE id = ?', traceCtx.jobId);
-    if (traceJob) { traceTaskId = traceJob.task_id; traceTaskTitle = traceTaskTitle || traceJob.title; }
-  }
+  const trace = resolveAiTraceContext(traceCtx);
+  const traceTaskId = trace.taskId;
+  const traceTaskTitle = trace.taskTitle;
   const out: Record<string, string> = {};
 
   // 图片题按单题发送，避免多题多图时图片与题目错位；纯文本题仍然合批，减少请求次数。
@@ -408,17 +366,7 @@ export async function askAi(questions: ParsedQuestion[], client?: ChaoxingClient
       messages: [
         {
           role: 'system',
-          content: mode === 'transcribe'
-            ? '你是严谨的题目转录助手。请逐字读取题目图片，把题干和所有选项完整转录成文本；数学公式必须用 LaTeX 精确表示（行内 $...$、独立公式 $$...$$），积分上下限、根号、分式、上下标、矩阵、分段函数、不等号、定义域等符号不能省略；选项必须按 A/B/C/D 逐项写出。只输出一个 JSON 对象，不要 markdown，格式为 {"answers":[{"id":"题目id","answer":"完整转录文本"}]}。看不清的部分标记 [无法辨认]，禁止猜测。'
-            : mode === 'verify'
-            ? `你是独立复核专家。请完全独立作答，不要假设、猜测或迎合任何已有答案。${MATH_ANSWER_RULES}`
-            : mode === 'arbitrate'
-            ? `你是独立裁决专家。程序发现你的独立答案 candidateAnswer 与草稿 draftAnswer 不一致。请重新严格推导题目并判断哪个正确；如果两个都错，给出你认为正确的答案。草稿或候选答案都可能是错的，不得为了迎合任何一方而改变推导。${MATH_ANSWER_RULES}`
-            : mode === 'multiple'
-            ? `你是多选题复核专家。本题是多选题，必须逐项验证 A、B、C、D 每个选项，返回所有正确选项，不能因为找到一个正确选项就停止；若确认只有一个正确选项，必须逐项排除其余选项后再返回。${MATH_ANSWER_RULES}`
-            : mode === 'review'
-            ? `你是学习通课程测验与作业的草稿检查助手。请先完全不看 draftAnswer，独立重新思考每道题并给出你的答案；然后核对草稿：只有独立答案与草稿不同且你有充分把握证明草稿错误时才修改，否则保留草稿；草稿为空则填入你的答案。${MATH_ANSWER_RULES}`
-            : `你是高等数学等大学课程的严谨解题助手。请先充分思考再作答。${MATH_ANSWER_RULES}`,
+          content: buildSystemPrompt(mode),
         },
         { role: 'user', content: userContent },
       ],
@@ -553,12 +501,9 @@ export async function reviewDraftWithPro(questions: ParsedQuestion[], client: Ch
   const cfg = vault.get<AiConfig>('ai', {});
   const flashModel = cfg.model || 'deepseek-flash';
   const proModel = 'deepseek-v4-pro';
-  let traceTaskId = traceCtx?.taskId ?? null;
-  let traceTaskTitle = traceCtx?.taskTitle ?? '';
-  if (!traceTaskId && traceCtx?.jobId) {
-    const traceJob = get<{ task_id: string | null; title: string }>('SELECT task_id, title FROM automation_jobs WHERE id = ?', traceCtx.jobId);
-    if (traceJob) { traceTaskId = traceJob.task_id; traceTaskTitle = traceTaskTitle || traceJob.title; }
-  }
+  const trace = resolveAiTraceContext(traceCtx);
+  const traceTaskId = trace.taskId;
+  const traceTaskTitle = trace.taskTitle;
   const cacheScope = traceTaskId || (traceCtx?.jobId ? `job:${traceCtx.jobId}` : null);
   const result: Record<string, string> = {};
 
