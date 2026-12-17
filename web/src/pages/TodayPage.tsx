@@ -75,14 +75,14 @@ export default function TodayPage() {
 
   if (error) {
     return (
-      <div className="page">
+      <div className="page today-page">
         <div className="inline-error"><span>今日数据读取失败：{error}</span><button className="btn btn-sm" onClick={load}>重试</button></div>
       </div>
     );
   }
   if (!data) {
     return (
-      <div className="page">
+      <div className="page today-page">
         <div className="skeleton" style={{ height: 246, borderRadius: 24, marginBottom: 22 }} />
         <div className="skeleton" style={{ height: 86, borderRadius: 15, marginBottom: 22 }} />
         <div className="content-grid">
@@ -97,14 +97,15 @@ export default function TodayPage() {
   const nowMinutes = Number(localTime(new Date()).slice(0, 2)) * 60 + Number(localTime(new Date()).slice(3, 5));
 
   return (
-    <div className="page">
+    <>
+    <div className="page today-page">
       <div className="page-head">
         <div>
           <h1>{greeting()}，今天也从一件小事开始。</h1>
           <p>学习通里的作业、考试、课程任务和课堂活动，已经替你收进同一条时间线。</p>
         </div>
         <div className="page-head-actions">
-          <button className="btn" onClick={() => setNewOpen(true)}><Plus size={15} /> 添加待办</button>
+          <button className="btn home-add-btn" onClick={() => setNewOpen(true)}><Plus size={15} /> 添加待办</button>
           <button className="btn btn-soft" onClick={() => void replan()} disabled={replanning}>
             <RefreshCw size={14} className={replanning ? 'spin' : ''} /> {replanning ? '正在重排' : '重排日程'}
           </button>
@@ -177,14 +178,14 @@ export default function TodayPage() {
         </div>
         <div className="stat-cell">
           <div className="stat-label"><TimerReset size={13} /> 最早截止</div>
-          <div className="stat-value" style={{ fontSize: 17, marginTop: 8 }}>{data.nextDeadline?.deadline ? formatDate(data.nextDeadline.deadline, 'M月D日 HH:mm') : '—'}</div>
+          <div className="stat-value stat-value-date">{data.nextDeadline?.deadline ? formatDate(data.nextDeadline.deadline, 'M月D日 HH:mm') : '—'}</div>
           <div className="stat-sub">{data.nextDeadline?.title || '暂无带截止时间的任务'}</div>
         </div>
       </section>
 
       <div className="content-grid">
         <div className="stack">
-          <section className="panel">
+          <section className="panel home-timeline">
             <div className="panel-head">
               <h3 className="panel-title">今天的时间线 <small>{timeline.length ? `${timeline.length} 段安排` : '还没有安排'}</small></h3>
               <Link className="btn btn-link btn-sm" to="/calendar">查看月历 <ArrowRight size={13} /></Link>
@@ -241,7 +242,7 @@ export default function TodayPage() {
             </div>
           </section>
 
-          <section className="panel">
+          <section className="panel home-upcoming">
             <div className="panel-head">
               <h3 className="panel-title">接下来截止 <small>按时间排好的下一步</small></h3>
               <Link className="btn btn-link btn-sm" to="/tasks">全部任务 <ArrowRight size={13} /></Link>
@@ -259,7 +260,7 @@ export default function TodayPage() {
         </div>
 
         <div className="stack">
-          <section className="panel">
+          <section className="panel home-kinds">
             <div className="panel-head"><h3 className="panel-title">任务构成</h3><span className="section-kicker">按类型</span></div>
             <div className="panel-body">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -279,7 +280,7 @@ export default function TodayPage() {
             </div>
           </section>
 
-          <section className="panel">
+          <section className="panel home-classes">
             <div className="panel-head"><h3 className="panel-title">今日课程</h3><Link className="btn btn-link btn-sm" to="/courses">课程页</Link></div>
             <div className="panel-body">
               {mergedTodayClasses.length === 0 ? (
@@ -296,7 +297,7 @@ export default function TodayPage() {
             </div>
           </section>
 
-          <section className="panel">
+          <section className="panel home-recent">
             <div className="panel-head"><h3 className="panel-title">最近完成</h3><span className="section-kicker">今天完成 {s.completedToday} 项</span></div>
             <div className="panel-body">
               {data.recentCompleted.length === 0 ? (
@@ -315,5 +316,9 @@ export default function TodayPage() {
       {drawerTask && <TaskDrawer taskId={drawerTask} onClose={() => setDrawerTask(null)} />}
       {newOpen && <NewTaskModal onClose={() => setNewOpen(false)} />}
     </div>
+    <button className="home-fab" type="button" onClick={() => setNewOpen(true)} aria-label="添加待办" title="添加待办">
+      <Plus size={22} strokeWidth={2.4} />
+    </button>
+    </>
   );
 }

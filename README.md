@@ -125,7 +125,7 @@ npm run start -w server
 npm run dev
 ```
 
-首次打开是连接页：输入学习通账号/密码，或粘贴已登录浏览器的 Cookie。登录成功后面板会立即同步一次，通常需要 20–40 秒（课表按周拉取、作业逐条补截止时间）。  
+首次打开是连接页：用学习通 App 扫一扫登录，或输入学习通账号/密码，或粘贴已登录浏览器的 Cookie。登录成功后面板会立即同步一次，通常需要 20–40 秒（课表按周拉取、作业逐条补截止时间）。  
 后续 Cookie 失效时，后台会用加密保存的账号密码自动续期；若遇到验证码或二次验证，会在界面提示重新登录。
 
 ### 数据与凭据位置
@@ -141,7 +141,8 @@ data/
 - 所有数据只存在本机，默认监听 `127.0.0.1:8787`，不暴露局域网。
 - 学习通密码只用于登录与续期；保存时与 Cookie/密钥一起放在 `vault.enc`，不写日志，不从接口返回原文。
 - 设置页只会显示“是否已配置”，不会回显密钥。
-- 账号密码登录可能遇到验证码/滑块；这时改用“Cookie 登录”即可，Cookie 导入后同样支持加密保存与会话校验。
+- 推荐用“扫码登录”：用学习通 App 扫一扫并在手机上点击确认即可，无需在本地输入密码。
+- 账号密码登录可能遇到验证码/滑块；这时改用“扫码登录”或“Cookie 登录”即可，Cookie 导入后同样支持加密保存与会话校验。
 - `.gitignore` 排除了 `data/` 与 `.env`，不要把 `vault.enc`/`.master.key` 提交进版本库。
 
 ### 开源与隐私
@@ -200,6 +201,9 @@ GET    /api/health
 GET    /api/account
 POST   /api/account/login           { username, password }
 POST   /api/account/cookie          { cookie }
+POST   /api/account/qrcode          创建扫码登录会话，返回二维码 data URL
+GET    /api/account/qrcode/:id      轮询扫码状态（waiting / scanned / confirmed / expired / error）
+DELETE /api/account/qrcode/:id      取消扫码会话
 POST   /api/account/logout
 POST   /api/sync?wait=1             等待完成 / 不带 wait 时后台执行
 GET    /api/sync/status

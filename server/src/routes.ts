@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { all, get, run, setSetting, getSetting, logActivity, resolveStaleAutomationJobs } from './db.ts';
-import { bindChaoxingAccount, importCookie, getAccountStatus } from './services/session.ts';
+import { bindChaoxingAccount, importCookie, getAccountStatus, createQrLogin, pollQrLogin, cancelQrLogin } from './services/session.ts';
 import { syncAll, getSyncStatus } from './services/sync.ts';
 import { buildAutoPlan, getAvailability, getPlannerSummary, defaultAvailability } from './services/planner.ts';
 import { enqueueAllChapters, enqueueTask, submitHomeworkDirect } from './services/automation.ts';
@@ -104,6 +104,19 @@ api.post('/account/cookie', route(async (req, res) => {
   const client = await importCookie(cookie);
   res.json({ ok: true, uid: client.uid, message: 'Cookie 可用，已安全保存' });
 }));
+
+api.post('/account/qrcode', route(async (_req, res) => {
+  res.json(await createQrLogin());
+}));
+
+api.get('/account/qrcode/:id', route(async (req, res) => {
+  res.json(await pollQrLogin(String(req.params.id)));
+}));
+
+api.delete('/account/qrcode/:id', (req, res) => {
+  cancelQrLogin(String(req.params.id));
+  res.json({ ok: true });
+});
 
 api.post('/account/logout', (_req, res) => {
   vault.delete('chaoxingCookies');

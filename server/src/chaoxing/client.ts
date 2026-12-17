@@ -12,6 +12,7 @@ const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const UA_MOBILE = 'Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const MOBILE_API = 'https://mooc1-api.chaoxing.com';
 const WEB_API = 'https://mooc1.chaoxing.com';
+const LOGIN_PAGE_URL = 'https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com';
 
 export function encryptPassword(password: string): string {
   const key = Buffer.from(AES_KEY, 'utf8');
@@ -177,8 +178,7 @@ export class ChaoxingClient {
 
   async login(username: string, password: string): Promise<void> {
     this.jar.clear();
-    const loginPage = 'https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com';
-    try { await this.request(loginPage); } catch { /* 预取失败不阻塞登录 */ }
+    try { await this.request(LOGIN_PAGE_URL); } catch { /* 预取失败不阻塞登录 */ }
     const form = new URLSearchParams({
       uname: username,
       password: encryptPassword(password),
@@ -209,6 +209,11 @@ export class ChaoxingClient {
       const msg = payload?.msg || payload?.msg2 || payload?.message || '账号或密码不正确';
       throw new AuthError(`学习通登录失败：${msg}`);
     }
+    await this.establishSession();
+  }
+
+  /** 登录/扫码确认后补齐会话：访问主页、读取 _uid，必要时用课程接口探测。 */
+  private async establishSession(): Promise<void> {
     try { await this.request('https://i.chaoxing.com/base', { mobile: false }); } catch { /* cookie 可能已足够 */ }
     this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
     if (!this.uid) {
@@ -217,6 +222,46 @@ export class ChaoxingClient {
       this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
       if (!this.uid && probe.status !== 200) throw new AuthError('登录成功但未获取到会话 Cookie，请重试');
     }
+  }
+
+  /** 获取学习通扫码登录二维码（uuid / enc 与 PNG data URL），使用独立 Cookie 会话。 */
+  async createQrCode(): Promise<{ uuid: string; enc: string; image: string }> {
+    this.jar.clear();
+    const page = await this.request(LOGIN_PAGE_URL);
+    const html = page.text;
+    const pick = (id: string): string => {
+      const after = new RegExp(`id=["']${id}["'][^>]*value=["']([^"']+)["']`, 'i').exec(html)?.[1];
+      const before = new RegExp(`value=["']([^"']+)["'][^>]*id=["']${id}["']`, 'i').exec(html)?.[1];
+      return after || before || '';
+    };
+    const uuid = pick('uuid');
+    const enc = pick('enc');
+    if (!uuid || !enc) throw new ChaoxingError('未能从学习通登录页解析扫码参数');
+    const qr = await this.fetchBinary(`https://passport2.chaoxing.com/createqr?uuid=${encodeURIComponent(uuid)}&fid=-1`);
+    // 学习通返回的 Content-Type 是 image/jpeg，实际字节是 PNG，这里按文件头纠正
+    const contentType = qr.buffer.subarray(0, 4).toString('hex').toLowerCase().startsWith('89504e47') ? 'image/png' : qr.contentType;
+    return { uuid, enc, image: `data:${contentType};base64,${qr.buffer.toString('base64')}` };
+  }
+
+  /** 轮询扫码状态：status=true 即已确认登录；type 4=已扫码待确认、2=失效、6=取消、7=异常。 */
+  async pollQrCodeStatus(uuid: string, enc: string): Promise<any> {
+    const form = new URLSearchParams({ enc, uuid, doubleFactorLogin: '0', forbidotherlogin: '0' });
+    const res = await this.request('https://passport2.chaoxing.com/getauthstatus/v2', {
+      method: 'POST', body: form,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: LOGIN_PAGE_URL,
+      },
+      allowRedirect: false,
+    });
+    try { return JSON.parse(res.text); }
+    catch { throw new ChaoxingError('扫码状态接口返回异常', { status: res.status }); }
+  }
+
+  /** 扫码确认后建立会话并读取 uid。 */
+  async completeQrLogin(): Promise<void> {
+    await this.establishSession();
   }
 
   async validateSession(): Promise<boolean> {
