@@ -111,7 +111,10 @@ export async function pollQrLogin(id: string): Promise<QrLoginPollResult> {
   if (type === 4) return { state: 'scanned', nickname: String(data?.nickname || '') };
   if (type === 2) { qrLogins.delete(id); return { state: 'expired' }; }
   if (type === 6) { qrLogins.delete(id); return { state: 'canceled' }; }
-  if (type === 7) return { state: 'error', message: String(data?.mes || '学习通扫码登录失败') };
+  if (type === 7) {
+    qrLogins.delete(id);
+    return { state: 'error', message: String(data?.mes || '学习通扫码登录失败') };
+  }
   return { state: 'waiting' };
 }
 
@@ -128,4 +131,3 @@ export function getAccountStatus(): { bound: boolean; username: string; cookieUp
     lastLoginAt: vault.get<string | null>('chaoxingLastLoginAt', null),
   };
 }
-

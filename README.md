@@ -126,7 +126,7 @@ npm run dev
 ```
 
 首次打开是连接页：用学习通 App 扫一扫登录，或输入学习通账号/密码，或粘贴已登录浏览器的 Cookie。登录成功后面板会立即同步一次，通常需要 20–40 秒（课表按周拉取、作业逐条补截止时间）。  
-后续 Cookie 失效时，后台会用加密保存的账号密码自动续期；若遇到验证码或二次验证，会在界面提示重新登录。
+使用账号密码登录时，后续 Cookie 失效可由加密保存的账号密码自动续期；扫码或 Cookie 登录不会保存密码，Cookie 失效后需要重新扫码/登录。若遇到验证码或二次验证，会在界面提示重新登录。
 
 ### 数据与凭据位置
 
@@ -202,7 +202,7 @@ GET    /api/account
 POST   /api/account/login           { username, password }
 POST   /api/account/cookie          { cookie }
 POST   /api/account/qrcode          创建扫码登录会话，返回二维码 data URL
-GET    /api/account/qrcode/:id      轮询扫码状态（waiting / scanned / confirmed / expired / error）
+GET    /api/account/qrcode/:id      轮询扫码状态（waiting / scanned / confirmed / expired / canceled / error）
 DELETE /api/account/qrcode/:id      取消扫码会话
 POST   /api/account/logout
 POST   /api/sync?wait=1             等待完成 / 不带 wait 时后台执行

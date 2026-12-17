@@ -139,10 +139,10 @@ export default function ConnectPage({ onConnected }: { onConnected: () => void }
           <div className="chip blue" style={{ marginBottom: 13 }}><Sparkles size={12} /> 第一次使用</div>
           <h2>连接你的学习通</h2>
           <p>登录凭据只加密保存在这台电脑上。登录成功后，之后的同步都在本机完成。</p>
-          <div className="tabs" style={{ marginBottom: 15 }}>
-            <button type="button" className={`tab ${mode === 'qr' ? 'active' : ''}`} onClick={() => setMode('qr')}><QrCode size={13} /> 扫码登录</button>
-            <button type="button" className={`tab ${mode === 'password' ? 'active' : ''}`} onClick={() => setMode('password')}><KeyRound size={13} /> 账号密码</button>
-            <button type="button" className={`tab ${mode === 'cookie' ? 'active' : ''}`} onClick={() => setMode('cookie')}><ShieldCheck size={13} /> Cookie</button>
+          <div className="tabs" role="tablist" aria-label="学习通登录方式" style={{ marginBottom: 15 }}>
+            <button type="button" role="tab" aria-selected={mode === 'qr'} className={`tab ${mode === 'qr' ? 'active' : ''}`} onClick={() => setMode('qr')}><QrCode size={13} /> 扫码登录</button>
+            <button type="button" role="tab" aria-selected={mode === 'password'} className={`tab ${mode === 'password' ? 'active' : ''}`} onClick={() => setMode('password')}><KeyRound size={13} /> 账号密码</button>
+            <button type="button" role="tab" aria-selected={mode === 'cookie'} className={`tab ${mode === 'cookie' ? 'active' : ''}`} onClick={() => setMode('cookie')}><ShieldCheck size={13} /> Cookie</button>
           </div>
           <div className="connect-form">
             {mode === 'qr' ? (
@@ -161,7 +161,7 @@ export default function ConnectPage({ onConnected }: { onConnected: () => void }
                   )}
                   {qrState === 'scanned' && <div className="qr-badge"><CheckCircle2 size={14} /> 已扫码</div>}
                 </div>
-                <p className="qr-tip">
+                <p className="qr-tip" role="status" aria-live="polite">
                   {qrState === 'loading' && '正在获取二维码…'}
                   {qrState === 'waiting' && '打开学习通 App 扫一扫登录'}
                   {qrState === 'scanned' && `已扫码${qrNickname ? `（${qrNickname}）` : ''}，请在手机上点击确认`}
