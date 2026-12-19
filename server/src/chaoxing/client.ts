@@ -103,11 +103,13 @@ export class VerificationRequiredError extends ChaoxingError {
 
 export function verificationKind(text: string, info: any): VerificationKind {
   const all = `${text} ${JSON.stringify(info || {})}`;
-  if (/人脸|face/i.test(all)) return 'face';
-  if (/滑块|拖动|slider/i.test(all)) return 'slider';
-  if (/二维码|扫码|qr/i.test(all)) return 'qr';
-  if (/验证码|captcha|processVerify|verify_png|antispiderShowVerify/i.test(all)) return 'captcha';
-  if (/登录|login|passport/i.test(all)) return 'login';
+  // 风控验证码页优先：页面脚本里可能含 qr/face 等标识，不能因此误判成二维码或人脸。
+  if (/antispiderShowVerify|processVerifyPng|processVerify\.ac|(?:name|id)=["']ucode["']|请输入验证码|请输入图片中的验证码|invalid_verify|操作异常/i.test(all)) return 'captcha';
+  if (/人脸核验|人脸验证|人脸识别|face_?verify/i.test(all)) return 'face';
+  if (/滑块验证|拖动滑块|slider_?verify/i.test(all)) return 'slider';
+  if (/二维码验证|扫码验证|扫描二维码|请扫码|qr_?verify/i.test(all)) return 'qr';
+  if (/验证码|captcha/i.test(all)) return 'captcha';
+  if (/passport2\.chaoxing\.com|请登录|登录超时/i.test(all)) return 'login';
   return 'generic';
 }
 
@@ -126,16 +128,23 @@ export function parseVerificationError(status: number, text: string, currentUrl:
   const formHit = /antispiderShowVerify|processVerifyPng|processVerify\.ac|name=["']ucode["']|id=["']ucode["']|id=["']ccc["']/.test(body);
   const htmlVerifyHit = isHtml && (phraseHit || formHit);
   const jsonHit = !!info && /verify|captcha|slider|risk|验证|人脸|滑块/i.test(errorText);
+  // 注意：学习通的 403 HTML 不一定都是验证码页（如 /multimedia/log 越权会返回
+  // “【9011】很抱歉，您没有权限访问这个页面！code=6”）。只有带验证特征或验证页地址时才按验证处理，
+  // 其余 403 交给上层作为普通失败/兜底处理。
   const isVerify = jsonHit || (urlHit && (phraseHit || formHit || isHtml)) || ((status === 202 || status === 403) && htmlVerifyHit);
   if (!isVerify) return null;
   let base = 'https://mooc1-api.chaoxing.com';
-  try { base = new URL(currentUrl).origin; } catch { /* default */ }
+  let parsedHost = '';
+  try { const parsedUrl = new URL(currentUrl); base = parsedUrl.origin; parsedHost = parsedUrl.hostname; } catch { /* default */ }
+  const fallbackVerifyUrl = `https://${parsedHost || 'mooc1.chaoxing.com'}/antispiderShowVerify.ac?app=1`;
   // 优先用响应里给出的验证页；否则使用当前站点绝对地址，避免把 /multimedia/log 自身当成验证页。
-  const verifyUrl = String(info?.verify_path || info?.redirect_url || info?.url || (urlHit ? currentUrl : `${base}/antispiderShowVerify.ac?app=1`));
+  const verifyUrl = String(info?.verify_path || info?.redirect_url || info?.url || (urlHit ? currentUrl : fallbackVerifyUrl));
   const unlockUrl = String(info?.unlock_form_path || `${base}/json/processVerify.ac`);
   const imageUrl = String(info?.verify_png_path || `${base}/processVerifyPng.ac`);
   const message = String(info?.error_description || info?.msg || '学习通要求完成安全验证，请在弹窗中完成验证');
-  return new VerificationRequiredError(message, { verifyUrl, unlockUrl, imageUrl, status, kind: verificationKind(body, info) });
+  let kind = verificationKind(body, info);
+  if (htmlVerifyHit && kind !== 'slider' && kind !== 'face') kind = 'captcha';
+  return new VerificationRequiredError(message, { verifyUrl, unlockUrl, imageUrl, status, kind });
 }
 
 export interface RequestOptions {
@@ -165,7 +174,11 @@ function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; 
   const mobile = Boolean(opts.mobile);
   const method = (opts.method || 'GET').toUpperCase();
   const explicit = opts.headers || {};
-  const isApi = target.hostname === 'mooc1-api.chaoxing.com' || target.hostname === 'mobilelearn.chaoxing.com';
+  const isApiHost = target.hostname === 'mooc1-api.chaoxing.com' || target.hostname === 'mobilelearn.chaoxing.com';
+  // 学习通还有一批挂在 mooc1.chaoxing.com 下的 JSON/XHR 接口（视频进度、任务状态等）。
+  // 它们必须使用 fetch/XHR 的 Sec-Fetch-Mode/Dest 与 Accept，不能用页面导航头，否则容易被风控拦截。
+  const isXhrPath = target.hostname === 'mooc1.chaoxing.com' && /^\/(mooc-ans\/(multimedia|api|job|work|exam|mycourse\/studentstudyAjax)|ananas\/(status|job|api)|json\/|rest\/)/i.test(target.pathname);
+  const isApi = isApiHost || isXhrPath;
   const isPassport = target.hostname === 'passport2.chaoxing.com';
   const isNavigation = !isApi && !isPassport && (method === 'GET' || method === 'HEAD');
   const referer = explicit.Referer || explicit.referer || '';
@@ -182,7 +195,7 @@ function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; 
   const defaultOrigin = isPassport ? target.origin : 'https://mooc1.chaoxing.com';
   const headers: Record<string, string> = {
     'User-Agent': mobile ? UA_MOBILE : UA_DESKTOP,
-    Accept: isApi ? 'application/json, text/plain, */*' : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    Accept: isApi ? 'application/json, text/javascript, */*; q=0.01' : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     'Accept-Encoding': 'gzip, deflate, br',
     'Cache-Control': 'no-cache',
@@ -196,6 +209,7 @@ function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; 
     'sec-ch-ua-mobile': mobile ? '?1' : '?0',
     'sec-ch-ua-platform': mobile ? '"Android"' : '"Windows"',
     Referer: defaultReferer,
+    ...(isXhrPath ? { 'X-Requested-With': 'XMLHttpRequest' } : {}),
     ...(method !== 'GET' && method !== 'HEAD' && !explicit.Origin ? { Origin: defaultOrigin } : {}),
     ...explicit,
   };
@@ -297,6 +311,14 @@ export class ChaoxingClient {
       const text = await res.text();
       if (this.minIntervalMs > 320) this.minIntervalMs = Math.max(320, this.minIntervalMs - 20);
       if (!opts.allowVerification) {
+        if (res.status === 403) {
+          try {
+            const plain = text.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+              .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || '';
+            console.log(`[chaoxing-403] ${String(currentUrl).slice(0, 160)} title="${title.slice(0, 60)}" text="${plain.slice(0, 160)}"`);
+          } catch { /* ignore logging error */ }
+        }
         const verification = parseVerificationError(res.status, text, currentUrl);
         if (verification) throw verification;
       }

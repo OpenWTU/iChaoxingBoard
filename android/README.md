@@ -127,6 +127,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - 隐藏 WebView 成功加载学习通页面后会把有效会话 Cookie 回传 Node 保险库；Android 壳在视频播放期间跳过自动同步，避免 Node 侧旧 Cookie 校验失败误标登录失效导致播放中断/弹回登录页。
 
 - 视频中途弹题：注入脚本识别 `.ans-videoquiz`/`#videoquiz-submit`/`#videoquiz-continue`，原生通过 `/api/android/video/requests/:id/quiz` 请求 Node AI 答案后回填；无答案时以 `manual` 结果转人工，不盲选。反爬/验证码/滑块/人脸核验不再转人工，而是回传验证地址给 Node，走统一验证弹窗并自动续跑。
+- 发现阶段原生驱动：挂课脚本的 `window.__studyVideoTick` 在注入时即挂载，原生每 1.2 秒调用一次，负责找 iframe / 等 video / 切分页（`notfound`）/ 开始播放；不再依赖后台会被冻结的 `setTimeout`，解决了章节页“教材(0 个 iframe)”卡住不切到 `num=1` 视频页的问题。
 - 验证页识别：隐藏 WebView 的页面 URL 命中 `antispiderShowVerify`/`processVerify`/`verifyCode`/`captcha` 时，原生侧直接回传验证结果；页面内的验证提示由注入脚本以 `verification` 事件上报。加载失败/HTTP 错误/播放器未启动会在任务日志里记录诊断信息。
 - 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 2）。
 - 环境伪装：隐藏播放 WebView 与安全验证 WebView 使用桌面 Chrome UA，并注入 `study-browser-fingerprint.js`，统一 navigator/screen/WebGL/时区等页面指纹；验证页由应用内新 WebView 打开并注入当前 Cookie。

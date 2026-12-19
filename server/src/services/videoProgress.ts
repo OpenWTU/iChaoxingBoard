@@ -58,7 +58,7 @@ export function buildVideoLogUrl(input: VideoLogInput): string {
     courseId: input.courseId,
     jobid: input.jobid,
     userid: input.uid,
-    isdrag: '3',
+    isdrag: '0',
     view: 'pc',
     enc: buildVideoEnc(input),
     dtype: input.dtype,

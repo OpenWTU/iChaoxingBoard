@@ -37,6 +37,13 @@
   var lastRecoverReportAt = 0;
   var lastQuizPostedAt = 0;
   var lastQuizKey = '';
+  // 发现阶段状态：由原生 keepAlive 调用的 discoverTick 推进，不依赖可能被后台冻结的页面定时器。
+  var discoverPhase = 'boot'; // boot | waitVideo | playing
+  var scanDeadlineAt = 0;
+  var videoDeadlineAt = 0;
+  var videoDocRef = null;
+  var videoWinRef = null;
+  var notFoundPosted = false;
 
   // 把页面可见性伪造成「可见」，并忽略 visibilitychange，防止隐藏 WebView 里的播放器自行暂停。
   function patchVisibility(doc, win) {
@@ -467,8 +474,9 @@
       requestId: requestId,
       duration: (typeof v.duration === 'number' && isFinite(v.duration) && v.duration > 0) ? v.duration : 0
     });
-    // 原生侧也会通过 evaluateJavascript 直接调用 tick，绕过隐藏页面的定时器节流。
-    window.__studyVideoTick = tick;
+    // 原生侧通过 evaluateJavascript 调 nativeTick，绕过隐藏页面的定时器节流。
+    discoverPhase = 'playing';
+    window.__studyVideoTick = nativeTick;
     scheduleTick();
   }
 
@@ -615,16 +623,78 @@
     scheduleTick();
   }
 
-  function boot() {
+  /** 发现视频：每次由原生 keepAlive（1.2 秒）驱动，不依赖 setTimeout；普通页面也会由 boot 主动推进。 */
+  function discoverTick() {
     if (finished) return;
     if (isLoginPage()) { failLogin(); return; }
-    var anti = findAntispiderMessage();
-    if (anti) { reportVerification(anti); return; }
-    if (mode === 'direct') {
-      waitForVideo(document, window, Date.now() + 20000);
-    } else {
-      scanFrame(Date.now() + 8000);
+    try {
+      var anti = findAntispiderMessage();
+      if (anti) { reportVerification(anti); return; }
+    } catch (e) { /* ignore */ }
+    var now = Date.now();
+    if (discoverPhase === 'boot') {
+      if (mode === 'direct') {
+        videoDocRef = document;
+        videoWinRef = window;
+        discoverPhase = 'waitVideo';
+        videoDeadlineAt = now + 20000;
+      } else {
+        var frame = findTargetFrame();
+        if (!frame) {
+          if (!scanDeadlineAt) scanDeadlineAt = now + 8000;
+          if (now > scanDeadlineAt && !notFoundPosted) {
+            notFoundPosted = true;
+            finished = true;
+            try { if (tickTimer) clearTimeout(tickTimer); } catch (e) {}
+            tickTimer = 0;
+            post({ event: 'notfound', requestId: requestId });
+          }
+          return;
+        }
+        var w = null, d = null;
+        try { w = frame.contentWindow; } catch (e) { /* ignore */ }
+        try { d = frame.contentDocument || (w && w.document); } catch (e) { /* ignore */ }
+        if (!d) {
+          var src = '';
+          try { src = String(frame.getAttribute('src') || frame.src || ''); } catch (e) { /* ignore */ }
+          if (src && src.indexOf('http') === 0) {
+            finish({ event: 'direct', requestId: requestId, url: src });
+          } else {
+            fail('无法访问视频页面（跨域限制）');
+          }
+          return;
+        }
+        videoDocRef = d;
+        videoWinRef = w || d.defaultView || window;
+        discoverPhase = 'waitVideo';
+        videoDeadlineAt = now + 20000;
+      }
     }
+    if (discoverPhase === 'waitVideo') {
+      var v = null;
+      try { v = videoDocRef.querySelector('video'); } catch (e) { v = null; }
+      if (v) {
+        discoverPhase = 'playing';
+        beginPlay(v, videoWinRef, videoDocRef);
+        return;
+      }
+      if (now > videoDeadlineAt) {
+        fail('视频播放器未加载（未找到 video 元素）');
+      }
+    }
+  }
+
+  function nativeTick() {
+    if (finished) return;
+    if (discoverPhase === 'playing') { tick(); return; }
+    discoverTick();
+  }
+
+  function boot() {
+    if (finished) return;
+    // 先挂上原生可调用的 tick：即使页面被后台冻结、setTimeout 不执行，也能继续找 iframe / 切分页 / 播放。
+    window.__studyVideoTick = nativeTick;
+    discoverTick();
   }
 
   if (document.readyState === 'loading') {

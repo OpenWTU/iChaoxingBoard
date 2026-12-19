@@ -63,3 +63,11 @@ test('403 风控 HTML（【9010】操作异常）识别为验证', () => {
   const html2 = '<!doctype html><html><body><p>操作异常，请输入验证码</p><img src="/processVerifyPng.ac"></body></html>';
   assert.ok(parseVerificationError(403, html2, 'https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/dt'));
 });
+
+
+test('403 无权限页不误判为验证码；403 HTML 无验证特征也不误判', () => {
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1,maximum-scale=1, user-scalable=no" /></head><body><div id="app"></div></body></html>';
+  assert.equal(parseVerificationError(403, html, 'https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/dt'), null);
+  const noPermission = '<!doctype html><html><body><div>403 【9011】很抱歉，您没有权限访问这个页面！code=6</div></body></html>';
+  assert.equal(parseVerificationError(403, noPermission, 'https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/dt'), null);
+});

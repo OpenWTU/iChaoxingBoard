@@ -1079,6 +1079,16 @@ export function kickAutomationWorker(): void {
 
 export function startAutomationLoop(intervalMs = 5000): void {
   if (workerTimer) return;
+  // 上一次进程退出时仍在 running 的任务不会有人继续执行：服务启动时重新排队。
+  try {
+    const interrupted = all<{ id: number; title: string }>("SELECT id, title FROM automation_jobs WHERE status = 'running'");
+    if (interrupted.length) {
+      run("UPDATE automation_jobs SET status = 'queued', message = ?, started_at = NULL WHERE status = 'running'", '服务重启，重新排队');
+      for (const job of interrupted) appendLog(job.id, '服务重启，任务重新入队');
+    }
+  } catch (error) {
+    console.error('[automation] 恢复遗留 running 任务失败', error);
+  }
   workerTimer = setInterval(() => { void drainQueue().catch((e) => console.error('[automation]', e)); }, intervalMs);
   kickAutomationWorker();
 }

@@ -11,9 +11,9 @@ import { clearVideoCheckpoint, getVideoCheckpointMs, saveVideoCheckpointMs } fro
  * playingTime 调用 /multimedia/log。桌面端和 Android 都可以用，适合做并发池。
  */
 
+// /multimedia/log 是页面播放器发出的同源 GET XHR：带 Referer，但不带 Origin。
 const VIDEO_HEADERS = {
   Referer: 'https://mooc1.chaoxing.com/ananas/modules/video/index.html',
-  Origin: 'https://mooc1.chaoxing.com',
 };
 
 export interface DirectVideoOptions {
@@ -58,7 +58,12 @@ function rawField(job: ChapterJob, ...keys: string[]): unknown {
 }
 
 function otherInfoOf(job: ChapterJob): string {
-  return job.otherinfo || String(rawField(job, 'otherInfo', 'otherinfo') || '');
+  const raw = job.otherinfo || String(rawField(job, 'otherInfo', 'otherinfo') || '');
+  // 章节卡片里的 otherInfo 可能在末尾附带 "&courseId=..."；真实页面请求的 otherInfo
+  // 不含这部分（courseId 是单独的查询参数）。整段编码进 otherInfo 会导致学习通
+  // 校验失败并返回 403（【9011】没有权限访问这个页面 code=6）。
+  const cut = raw.indexOf('&');
+  return (cut >= 0 ? raw.slice(0, cut) : raw).trim();
 }
 
 /** fanya 的 rt 规则：任务自带 rt 优先，否则从 otherinfo 的 -rt_1/-rt_d 推断。 */
@@ -91,7 +96,7 @@ export function buildDirectLogUrl(input: {
     courseId: String(course.source_id),
     jobid: String(job.jobid),
     userid: String(uid),
-    isdrag: String(input.isdrag ?? '3'),
+    isdrag: String(input.isdrag ?? '0'),
     view: 'pc',
     enc: buildVideoEnc({
       clazzId: String(course.class_id), uid, jobid: String(job.jobid),
@@ -144,11 +149,12 @@ export function allowsSinglePacket(job: ChapterJob, status?: Pick<VideoStatus, '
   return raw.some((v) => /^(1|true|yes)$/i.test(v.trim()));
 }
 
-/** 保守恢复：服务端进度与本地检查点都有效时取较小值，避免旧检查点跳过未完成学习。 */
+/** 保守恢复：服务端有进度时才参考本地检查点（取较小值）；服务端为 0 说明平台没有认可任何进度，
+ *  此时必须从 0 开始，不能用本地检查点“跳过”未记录的部分，否则学习通会按越权拖动返回 403。 */
 export function resolveVideoStartTime(serverPlayTime: number, checkpointSeconds: number, duration: number): number {
   const server = Math.max(0, Number.isFinite(serverPlayTime) ? serverPlayTime : 0);
   const checkpoint = Math.max(0, Number.isFinite(checkpointSeconds) ? checkpointSeconds : 0);
-  const chosen = server > 0 && checkpoint > 0 ? Math.min(server, checkpoint) : (checkpoint > 0 ? checkpoint : server);
+  const chosen = server <= 0 ? 0 : (checkpoint > 0 ? Math.min(server, checkpoint) : server);
   return Math.min(Math.max(0, duration), Math.floor(chosen));
 }
 
@@ -166,7 +172,7 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
   if (checkpointSeconds > 0 || serverPlayTime > 0) {
     opts.onLog?.(`视频从 ${playTime} 秒恢复（服务端 ${serverPlayTime} 秒，本地检查点 ${Math.round(checkpointSeconds)} 秒）`);
   }
-  if (canSinglePacket) opts.onLog?.(`平台声明允许快进，优先尝试单包上报（isdrag=4）`); else opts.onLog?.('平台未声明允许快进，保持连续进度上报（isdrag=3）');
+  if (canSinglePacket) opts.onLog?.(`平台声明允许快进，优先尝试单包上报（isdrag=4）`); else opts.onLog?.('平台未声明允许快进，起点上报 isdrag=3，后续连续上报 isdrag=0');
   let lastCheckpointSaveAt = 0;
   const rts = resolveVideoRtCandidates(job);
   let rtIndex = 0;
@@ -230,10 +236,11 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
     return false;
   };
 
-  // 续播进度先用普通上报；单包完整时长只在平台明确允许快进时尝试（isdrag=4）。
-  if (playTime > 0 && await reportPassed(Math.floor(playTime))) {
+  // 与真实页面一致：起点先发一条 isdrag=3 的上报（即使从 0 秒开始也要发），
+  // 之后周期性的连续上报使用 isdrag=0；用 isdrag=3 上报非零进度会被学习通当成拖动而拒绝（403）。
+  if (await reportPassed(Math.floor(playTime), '3')) {
     if (opts.taskId) clearVideoCheckpoint(opts.taskId, String(job.objectid));
-    return { passed: true, duration, playedTo: duration, message: '直接协议进度上报通过（续播）' };
+    return { passed: true, duration, playedTo: duration, message: playTime > 0 ? '直接协议进度上报通过（续播）' : '直接协议进度上报通过' };
   }
   if (canSinglePacket && await reportPassed(duration, '4')) {
     if (opts.taskId) clearVideoCheckpoint(opts.taskId, String(job.objectid));
@@ -259,7 +266,7 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
       }
     }
     if (Date.now() >= nextReportAt || playTime >= duration) {
-      if (await reportPassed(Math.floor(playTime), playTime >= duration ? '3' : '3')) {
+      if (await reportPassed(Math.floor(playTime), '0')) {
         if (opts.taskId) clearVideoCheckpoint(opts.taskId, String(job.objectid));
         return { passed: true, duration, playedTo: duration, message: '直接协议进度上报通过' };
       }
@@ -275,7 +282,7 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
     }
   }
   // 到末尾再确认一次；fanya 说明最后一轮经常需要重发。
-  if (await reportPassed(duration, '3')) {
+  if (await reportPassed(duration, '0')) {
     if (opts.taskId) clearVideoCheckpoint(opts.taskId, String(job.objectid));
     return { passed: true, duration, playedTo: duration, message: '直接协议进度上报通过' };
   }

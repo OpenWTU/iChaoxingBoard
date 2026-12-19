@@ -54,9 +54,9 @@ test('directVideo：只有明确声明快进才发 isdrag=4，恢复时间保守
     const url = new URL(buildDirectLogUrl({ course, job, uid: 'u', dtoken: 'd', playingTime: 100, duration: 100, isdrag: 4 }));
     assert.equal(url.searchParams.get('isdrag'), '4');
     const normal = new URL(buildDirectLogUrl({ course, job, uid: 'u', dtoken: 'd', playingTime: 100, duration: 100 }));
-    assert.equal(normal.searchParams.get('isdrag'), '3');
+    assert.equal(normal.searchParams.get('isdrag'), '0');
     assert.equal(resolveVideoStartTime(80, 30, 100), 30);
-    assert.equal(resolveVideoStartTime(0, 30, 100), 30);
+    assert.equal(resolveVideoStartTime(0, 30, 100), 0);
     assert.equal(resolveVideoStartTime(80, 0, 100), 80);
     assert.equal(resolveVideoStartTime(200, 30, 100), 30);
   } finally {

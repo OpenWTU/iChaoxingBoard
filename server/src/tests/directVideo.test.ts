@@ -154,3 +154,25 @@ test('directVideo：持续 403 时在当前重试周期内结束并标记 forbid
   assert.equal(result.forbidden, true);
   assert.equal(logCalls, 3); // 1 次原始 + 2 次重试，不再进入下一轮播放
 });
+
+
+test('directVideo：起点 isdrag=3，之后连续上报 isdrag=0；服务端进度 0 时不从本地检查点起跳', async () => {
+  const seen: URL[] = [];
+  const fakeClient: any = {
+    jar: { get: () => '' }, uid: 'user-1',
+    request: async (url: string) => {
+      if (url.includes('/ananas/status/')) return { status: 200, text: JSON.stringify({ status: 'success', duration: 2, dtoken: 'dt-1' }) };
+      seen.push(new URL(url));
+      return { status: 200, text: JSON.stringify({ isPassed: false }) };
+    },
+  };
+  const result = await playVideoDirect({
+    client: fakeClient, course, job: job({ raw: {}, otherinfo: 'nodeId_123-rt_1', playTime: 0 }),
+    speed: 4, reportMinSeconds: 0, reportMaxSeconds: 0, tickMs: 50, maxForbiddenRetries: 0,
+  });
+  assert.equal(result.passed, false);
+  assert.ok(seen.length >= 2, 'should send initial and at least one progress report');
+  assert.equal(seen[0].searchParams.get('playingTime'), '0');
+  assert.equal(seen[0].searchParams.get('isdrag'), '3');
+  assert.ok(seen.slice(1).every((u) => u.searchParams.get('isdrag') === '0'));
+});

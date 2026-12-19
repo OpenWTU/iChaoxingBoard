@@ -57,7 +57,8 @@ Android 端**不含第二套业务实现**。Kotlin 只负责前台服务、JNI 
 > **默认安全模式**：所有 AI 自动作答默认只保存草稿，不提交试卷或作业。只有在“设置 → AI 答题”显式打开“允许 AI 自动提交”后，最后一步才会自动交卷。
 
 - **章节任务点**：阅读（`readv2`）、文档（`job/document`）、视频/音频真实播放、直播时长、章节测验。
-- **验证码/风控自动续跑**：学习通返回 HTTP 202 `invalid_verify` 或 HTTP 403 风控页（如【9010】操作异常，请输入图片中的验证码）时，自动化任务进入 `waiting_verification`，页面弹出验证码窗口；用户提交后后端验证并自动把任务重新入队继续执行。滑块/人脸/二维码/二次验证等走同一套验证会话：Android 在应用内 WebView 打开并注入 Cookie，桌面端启动真实 Chrome/Edge 窗口并通过 CDP 注入 Cookie；用户完成后确认即可续跑。不会标记登录失效，也不会把任务直接判失败。
+- **验证码/风控自动续跑**：学习通返回 HTTP 202 `invalid_verify`，或 403 页面带验证特征（如【9010】操作异常、请输入图片中的验证码、`antispiderShowVerify`/`processVerify` 表单）时，自动化任务进入 `waiting_verification`，页面弹出验证码窗口；用户提交后后端验证并自动把任务重新入队继续执行。普通 403（如【9011】没有权限 code=6）按失败/兜底处理，不会误弹验证码。滑块/人脸/二维码/二次验证等走同一套验证会话：Android 在应用内 WebView 打开并注入 Cookie，桌面端启动真实 Chrome/Edge 窗口并通过 CDP 注入 Cookie；用户完成后确认即可续跑。不会标记登录失效，也不会把任务直接判失败。
+- **视频直接协议上报修正**：`otherInfo` 去掉卡片附带的 `&courseId=...` 后缀后单独传 `courseId`；起点上报 `isdrag=3`，之后连续上报 `isdrag=0`；服务端进度为 0 时不从本地检查点起跳，避免学习通按越权拖动返回 403 code=6。
 - **正常桌面浏览器特征**：Node 请求使用桌面 Chrome UA、Sec-Fetch-*、sec-ch-ua、Referer/Origin；无头浏览器、Android 隐藏 WebView 和 Android 验证页 WebView 注入 navigator/screen/WebGL/时区等环境伪装，减少因请求/环境特征异常触发的风控。
 - **视频中途弹题/反爬**：页面出现 `.ans-videoquiz`、`#videoquiz-submit`、`.ans-videoannotation .continueLearn` 时暂停自动推进并调用 AI 辅助作答；无答案时转人工，不盲选首项。反爬/验证码/滑块/人脸核验统一进入验证码弹窗，验证通过后自动续跑（`server/src/services/videoPageRuntime.ts`、`videoQuiz.ts`、`verification.ts`）。
 - **视频/音频**：优先使用 fanya 风格直接协议（`STUDY_VIDEO_MODE=direct`，默认 `auto` 会先试 direct，再按环境回退浏览器/Android WebView）上报进度；页面自带播放器真实播放作为兜底。`STUDY_VIDEO_CONCURRENCY` 控制全局视频并发（桌面默认 3、Android 默认 1），`STUDY_AUTOMATION_CONCURRENCY` 控制跨章节 automation worker（默认 2），`STUDY_VIDEO_REPORT_INTERVAL_MS` 控制全局上报间隔（默认 2000ms）；检测到互动题/时间轴元数据时自动跳过 direct 改用页面播放。单包 `isdrag=4` 只在平台/任务明确声明 `enableFastForward` 时尝试（可用 `STUDY_VIDEO_SINGLE_PACKET=1/0` 强制/禁用）；视频位置保存 SQLite 检查点，恢复时取服务端与本地较小值。
