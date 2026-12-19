@@ -627,7 +627,7 @@ function inputValue(html: string, id: string): string {
   return String($(`#${id}`).first().attr('value') || '');
 }
 
-export function parseHomeworkPage(html: string): HomeworkQuestion {
+export function parseHomeworkPage(html: string, opts: { totalFallback?: number } = {}): HomeworkQuestion {
   const $ = cheerio.load(html);
   const formEl = $('#submitTest');
   if (!formEl.length) throw new ManualRequired('作业页没有找到作答表单');
@@ -643,7 +643,9 @@ export function parseHomeworkPage(html: string): HomeworkQuestion {
   const index = Number($('#index').first().attr('value') || 0);
   const countText = cleanText($('.spancard b').first().text());
   const m = countText.match(/(\d+)\s*\/\s*(\d+)/);
-  const total = m ? Number(m[2]) : 0;
+  // 部分作业模板（如手机端单题/段落翻译作业）没有 .spancard 的 n/N 标记，
+  // 用作业详情页“共包含N道题目”作为总题数兜底。
+  const total = m ? Number(m[2]) : Math.max(0, Number(opts.totalFallback) || 0);
   if (!qid || !total) throw new ManualRequired('无法识别当前作业的题号或总题数');
   const titleEl = $('.timuStyle').first();
   const rawTitle = cleanText(titleEl.text());
@@ -728,6 +730,12 @@ export function normalizeObjectiveAnswer(answer: string, q: HomeworkQuestion): s
   return q.qtype === 'multiple' ? [...new Set(matched)].sort().join('') : matched[0];
 }
 
+function homeworkTotalFromDetail(detailHtml: string): number {
+  const text = cleanText(cheerio.load(detailHtml)('body').text());
+  const match = text.match(/共包含\s*(\d+)\s*道题目/);
+  return match ? Number(match[1]) : 0;
+}
+
 /**
  * 独立作业：学习通手机端逐题作答页。
  * 每题 AI 作答 → tempSave 保存 → 用返回的 answerId 跳到下一题；最后一题 tempSave=false 正式提交。
@@ -740,16 +748,17 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
   const detail = await client.request(detailUrl);
   const rawPath = detail.text.match(/['"](\/work\/phone\/doHomeWork\?[^'"]+)['"]/)?.[1];
   if (!rawPath) throw new ManualRequired('该任务不是逐题作业页（可能是分组任务或特殊作业），需要人工处理');
+  const totalFallback = homeworkTotalFromDetail(detail.text);
   const startUrl = new URL(`https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`);
   startUrl.searchParams.set('index', '0');
   let page = await client.request(startUrl.toString());
   let first: HomeworkQuestion;
-  try { first = parseHomeworkPage(page.text); }
+  try { first = parseHomeworkPage(page.text, { totalFallback }); }
   catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`解析作业页失败：${(err as Error).message}`); }
   // 学习通会记住上次打开到第几题。入口若仍从中途开始，显式带 index=0 重新打开，确保从第一题完整作答。
   if (first.index !== 0) {
     page = await client.request(homeworkNextUrl(first.work, 0));
-    try { first = parseHomeworkPage(page.text); }
+    try { first = parseHomeworkPage(page.text, { totalFallback }); }
     catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`重新打开第 1 题失败：${(err as Error).message}`); }
     if (first.index !== 0) throw new ManualRequired(`作业入口仍停在第 ${first.index + 1} 题，未能回到第 1 题，需要人工从第 1 题开始`);
   }
@@ -757,7 +766,7 @@ async function processHomework(client: ChaoxingClient, task: TaskRow, job: Autom
   appendLog(job.id, `共 ${first.total} 题，开始逐题 AI 作答（${autoSubmit ? '最后一题自动提交' : '全部只保存草稿，不提交'}）`);
   for (let step = 0; step < first.total; step++) {
     let q: HomeworkQuestion;
-    try { q = parseHomeworkPage(page.text); }
+    try { q = parseHomeworkPage(page.text, { totalFallback }); }
     catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`第 ${step + 1} 题解析失败`); }
     if (q.index !== step) throw new ManualRequired(`题目顺序异常：期望第 ${step + 1} 题，页面显示第 ${q.index + 1} 题`);
     appendLog(job.id, `第 ${step + 1}/${q.total} 题：${q.title.slice(0, 40)}`);
@@ -831,18 +840,19 @@ async function openHomeworkStart(client: ChaoxingClient, task: TaskRow) {
   const detail = await client.request(detailUrl);
   const rawPath = detail.text.match(/['"](\/work\/phone\/doHomeWork\?[^'"]+)['"]/)?.[1];
   if (!rawPath) throw new ManualRequired('该任务不是逐题作业页（可能是分组任务或特殊作业），需要人工处理');
+  const totalFallback = homeworkTotalFromDetail(detail.text);
   const startUrl = new URL(`https://mooc1-api.chaoxing.com/mooc-ans${rawPath.replace(/&amp;/g, '&')}`);
   startUrl.searchParams.set('index', '0');
   let page = await client.request(startUrl.toString());
   let first: HomeworkQuestion;
-  try { first = parseHomeworkPage(page.text); }
+  try { first = parseHomeworkPage(page.text, { totalFallback }); }
   catch (err) { if (err instanceof ManualRequired) throw err; throw new ManualRequired(`解析作业页失败：${(err as Error).message}`); }
   if (first.index !== 0) {
     page = await client.request(homeworkNextUrl(first.work, 0));
-    first = parseHomeworkPage(page.text);
+    first = parseHomeworkPage(page.text, { totalFallback });
     if (first.index !== 0) throw new ManualRequired(`作业入口仍停在第 ${first.index + 1} 题，未能回到第 1 题`);
   }
-  return { startUrl, page, first };
+  return { startUrl, page, first, totalFallback };
 }
 
 /**
@@ -850,7 +860,7 @@ async function openHomeworkStart(client: ChaoxingClient, task: TaskRow) {
  * 最后只把有变化的答案写回草稿，始终保持未提交状态。
  */
 async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: AutomationJob): Promise<void> {
-  const { startUrl, page: openedPage, first } = await openHomeworkStart(client, task);
+  const { startUrl, page: openedPage, first, totalFallback } = await openHomeworkStart(client, task);
   const savePage = async (pageUrl: string, q: HomeworkQuestion, answer: string) => {
     const form = new URLSearchParams();
     for (const [k, v] of Object.entries(q.form)) form.set(k, v);
@@ -884,7 +894,7 @@ async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: Au
       if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法读取后续草稿');
       await sleep(650);
       page = await client.request(homeworkNextUrl(q.work, step + 1));
-      q = parseHomeworkPage(page.text);
+      q = parseHomeworkPage(page.text, { totalFallback });
     }
   }
   appendLog(job.id, `已读取 ${questions.length} 题草稿，正在逐题复查`);
@@ -922,6 +932,7 @@ async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: Au
   const reopened = await openHomeworkStart(client, task);
   let writePage = reopened.page;
   let wq = reopened.first;
+  const writeTotalFallback = reopened.totalFallback || totalFallback;
   for (let step = 0; step < first.total; step++) {
     if (wq.index !== step) throw new ManualRequired(`写回草稿顺序异常：期望第 ${step + 1} 题，页面显示第 ${wq.index + 1} 题`);
     const answer = corrected.get(wq.qid) || '';
@@ -932,7 +943,7 @@ async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: Au
       if (!wq.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法写回后续草稿');
       await sleep(650);
       writePage = await client.request(homeworkNextUrl(wq.work, step + 1));
-      wq = parseHomeworkPage(writePage.text);
+      wq = parseHomeworkPage(writePage.text, { totalFallback: writeTotalFallback });
     } else {
       appendLog(job.id, `第 ${wq.total} 题草稿已保存（未提交）`);
     }
@@ -942,7 +953,7 @@ async function checkHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: Au
 
 /** 用户点击“提交”后，把逐题草稿走完并执行最后一次正式提交（不重新调用 AI）。 */
 async function submitHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: AutomationJob): Promise<void> {
-  const { page: openedPage, first } = await openHomeworkStart(client, task);
+  const { page: openedPage, first, totalFallback } = await openHomeworkStart(client, task);
   appendLog(job.id, `准备提交已有草稿：共 ${first.total} 题`);
   let page = openedPage;
   let q = first;
@@ -971,7 +982,7 @@ async function submitHomeworkDraft(client: ChaoxingClient, task: TaskRow, job: A
       if (!q.work.workAnswerId) throw new ManualRequired('学习通未返回作答记录 ID，无法继续提交');
       await sleep(650);
       page = await client.request(homeworkNextUrl(q.work, step + 1));
-      q = parseHomeworkPage(page.text);
+      q = parseHomeworkPage(page.text, { totalFallback });
     } else {
       appendLog(job.id, `作业已正式提交（${first.total} 题）`);
     }

@@ -328,6 +328,34 @@ test('独立逐题作业：多选题允许合法单字母答案，并按选项�
 });
 
 
+test('独立逐题作业：无 spancard 的段落翻译作业用详情题数兜底解析简答题', () => {
+  const html = `<form id="submitTest">
+    <input id="questionId" name="questionId" value="215709740" />
+    <input id="index" name="index" value="0" />
+    <input id="questionDataType" value="4" />
+    <input id="courseId" name="courseId" value="267417874" />
+    <input id="classId" name="classId" value="155541000" />
+    <input id="workRelationId" name="workRelationId" value="59666532" />
+    <input id="workRelationAnswerId" name="workRelationAnswerId" value="55864777" />
+    <input id="knowledgeid" name="knowledgeid" value="0" />
+    <input id="enc" name="enc" value="e1" />
+    <h2 class="titType">1. 简答题</h2>
+    <div class="ans-cc timuStyle fontLabel workWrap">此题写在纸上拍照提交，注意卷面整洁，字迹清晰。将这段话翻译成英文：中国的家庭观念与其文化传统有关。</div>
+    <div class="Briefanswer"><div id="ananas-editor-answer">
+      <input type="hidden" name="answer215709740" id="answerEditor" value="" class="answerInput" />
+    </div></div>
+  </form>`;
+  assert.throws(() => parseHomeworkPage(html), /无法识别当前作业的题号或总题数/);
+  const q = parseHomeworkPage(html, { totalFallback: 1 });
+  assert.equal(q.total, 1);
+  assert.equal(q.index, 0);
+  assert.equal(q.qtype, 'shortanswer');
+  assert.equal(q.qid, '215709740');
+  assert.equal(q.answerField, 'answer215709740');
+  assert.match(q.title, /将这段话翻译成英文/);
+});
+
+
 test('随机选项：多选 num_option_dx 的 data 才是真实提交值，显示标签仅作 AI 位置', () => {
   const html = `<form><div class="TiMu newTiMu" data="q1">
     <div class="Zy_TItle"><span class="newZy_TItle">【多选题】</span>合法的注释有？</div>

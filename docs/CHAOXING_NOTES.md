@@ -103,3 +103,11 @@ Playwright 真实浏览器兜底、字体混淆解码、四级答题链路、掉
 - SQLite：`database.ts` 初始化后启用 `journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=15000`，`db.ts` 的 `withBusyRetry` 对 `SQLITE_BUSY` 短重试，解决并发上报时 `database is locked`。
 - 队列：`drainQueue` 改用 `activeWorkers` 计数，每完成一个任务立即领取下一个排队任务，修复多 worker 下新任务只能等全部空闲才启动的问题。
 - AI：选择题投票无多数时继续追加采样（最多 11 次），仍无多数取出现次数最多者；判断题提示改为按教材通常表述判断，避免“绝对化措辞即判错”误伤 C 语言常识题。
+
+
+### 2026-12-20 作业自动化补测（段落翻译作业）
+
+- 手机端逐题作业页（`work/phone/doHomeWork`）存在两类模板：常规题有 `.spancard b` 的 `n/N`；段落翻译/单题模板没有该节点，只有 `.titType`（`1. 简答题`），但 `#questionId`、`#index`、`#questionDataType=4`、`#courseId/#classId/#workRelationId/#workRelationAnswerId`、`enc` 与隐藏字段 `.answerInput`（`name=answer<qid>`）齐全。
+- 修复：`parseHomeworkPage(html, { totalFallback })` 在缺少 `n/N` 时用作业详情页“共包含N道题目”兜底；`processHomework`/`openHomeworkStart`/草稿检查/提交路径统一传入，普通模板行为不变。
+- 真站验证：`大学英语Ⅰ · Unit 4 段落翻译-家庭观念`（`cx:work:59666532`）通过自动化作答并 `tempSave=false` 提交成功，job 210 completed，任务 DB `completed=1`；学习通详情页显示“等待教师批阅（主观题1道）”。
+- 其他未完成作业（笔译模拟测试、网络空间安全导论 作业4/5）与朗读作业均有时间窗限制：过期页面返回“已过时效，不能操作!”，不应判为解析 bug；唯一待办考试 `形势与政策Ⅰ 新建试卷20261214103438` 开始时间为 2026-12-22 14:00，当前“未开始”，尚不能作答。
