@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -26,6 +27,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -321,8 +323,120 @@ class MainActivity : Activity() {
             }
         }
         view.setDownloadListener(DownloadListener { url, _, _, _, _ -> openExternal(Uri.parse(url)) })
+        view.addJavascriptInterface(NativeBridge(), "StudyNative")
         setContentView(view)
         view.loadUrl("$baseUrl/")
+    }
+
+    /** 前端验证弹窗调用：在应用内新 WebView 中打开学习通验证页（滑块/人脸/二次验证等）。 */
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun openVerification(url: String, id: String) {
+            runOnUiThread { showVerificationDialog(url, id) }
+        }
+    }
+
+    private fun showVerificationDialog(url: String, id: String) {
+        if (destroyed || isFinishing) return
+        if (!url.startsWith("https://")) return
+        Thread({
+            val cookie = try {
+                val body = LocalApi.get("/api/android/cookies", 3000)
+                JSONObject(body ?: "").optString("cookie", "")
+            } catch (_: Throwable) { "" }
+            runOnUiThread {
+                if (destroyed || isFinishing) return@runOnUiThread
+                val dialogWeb = WebView(this)
+                dialogWeb.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadWithOverviewMode = true
+                    useWideViewPort = true
+                    javaScriptCanOpenWindowsAutomatically = false
+                    allowFileAccess = false
+                    allowContentAccess = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    mediaPlaybackRequiresUserGesture = false
+                    userAgentString = DESKTOP_UA
+                }
+                CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(dialogWeb, true)
+                }
+                if (cookie.isNotBlank()) {
+                    for (pair in cookie.split(';')) {
+                        val idx = pair.indexOf('=')
+                        if (idx <= 0) continue
+                        val name = pair.substring(0, idx).trim()
+                        val value = pair.substring(idx + 1).trim()
+                        if (name.isBlank()) continue
+                        try {
+                            CookieManager.getInstance().setCookie("https://mooc1.chaoxing.com/", "$name=$value; Domain=.chaoxing.com; Path=/; Secure")
+                            CookieManager.getInstance().setCookie("https://mooc1-api.chaoxing.com/", "$name=$value; Domain=.chaoxing.com; Path=/; Secure")
+                        } catch (_: Throwable) { /* ignore single cookie */ }
+                    }
+                    CookieManager.getInstance().flush()
+                }
+                val fingerprintScript = try {
+                    assets.open("study-browser-fingerprint.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } catch (_: Throwable) { "" }
+                dialogWeb.webChromeClient = WebChromeClient()
+                dialogWeb.webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        if (fingerprintScript.isNotBlank()) view?.evaluateJavascript(fingerprintScript, null)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (fingerprintScript.isNotBlank()) view?.evaluateJavascript(fingerprintScript, null)
+                    }
+
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val host = request?.url?.host.orEmpty()
+                        return !(host == "chaoxing.com" || host.endsWith(".chaoxing.com"))
+                    }
+                }
+                dialogWeb.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (resources.displayMetrics.heightPixels * 0.65).toInt(),
+                )
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle("学习通安全验证")
+                    .setView(dialogWeb)
+                    .setPositiveButton("我已完成验证", null)
+                    .setNegativeButton("取消", null)
+                    .create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        Thread({
+                            val ok = try {
+                                val res = LocalApi.postJson("/api/verification/$id/confirm", JSONObject(), 6000)
+                                JSONObject(res ?: "").optBoolean("ok", false)
+                            } catch (_: Throwable) { false }
+                            runOnUiThread {
+                                if (ok) {
+                                    dialog.dismiss()
+                                    webView?.reload()
+                                } else {
+                                    Toast.makeText(this, "验证尚未完成，请继续完成验证后再试", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }, "verification-confirm").start()
+                    }
+                }
+                dialog.setOnDismissListener {
+                    try { dialogWeb.destroy() } catch (_: Throwable) { /* ignore */ }
+                }
+                dialog.show()
+                dialogWeb.loadUrl(url)
+            }
+        }, "verification-open").start()
+    }
+
+    companion object {
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
     private fun openExternal(uri: Uri): Boolean {

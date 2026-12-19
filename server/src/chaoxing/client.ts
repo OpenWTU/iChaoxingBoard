@@ -84,17 +84,31 @@ export class AuthError extends ChaoxingError {
 }
 
 /** 学习通返回 202 invalid_verify 或验证页时抛出；由验证会话服务接管，不当作登录失效。 */
+export type VerificationKind = 'captcha' | 'slider' | 'face' | 'qr' | 'login' | 'generic';
+
 export class VerificationRequiredError extends ChaoxingError {
   verifyUrl: string;
   unlockUrl: string;
   imageUrl: string;
-  constructor(message: string, opts: { verifyUrl: string; unlockUrl?: string; imageUrl?: string; status?: number }) {
+  kind: VerificationKind;
+  constructor(message: string, opts: { verifyUrl: string; unlockUrl?: string; imageUrl?: string; status?: number; kind?: VerificationKind }) {
     super(message, { status: opts.status, code: 'verification_required' });
     this.name = 'VerificationRequiredError';
     this.verifyUrl = opts.verifyUrl;
     this.unlockUrl = opts.unlockUrl || '';
     this.imageUrl = opts.imageUrl || '';
+    this.kind = opts.kind || 'generic';
   }
+}
+
+function verificationKind(text: string, info: any): VerificationKind {
+  const all = `${text} ${JSON.stringify(info || {})}`;
+  if (/人脸|face/i.test(all)) return 'face';
+  if (/滑块|拖动|slider/i.test(all)) return 'slider';
+  if (/二维码|扫码|qr/i.test(all)) return 'qr';
+  if (/验证码|captcha|processVerify|verify_png/i.test(all)) return 'captcha';
+  if (/登录|login|passport/i.test(all)) return 'login';
+  return 'generic';
 }
 
 /** 从 202 JSON 或验证页 HTML 中解析验证码会话信息；不是验证响应时返回 null。 */
@@ -102,17 +116,19 @@ export function parseVerificationError(status: number, text: string, currentUrl:
   const body = String(text || '');
   let info: any = null;
   if (body.trim().startsWith('{')) { try { info = JSON.parse(body); } catch { /* ignore */ } }
-  const isVerify = info?.error === 'invalid_verify' || /invalid_verify/.test(body) ||
-    /antispiderShowVerify|processVerify/.test(currentUrl) ||
-    (status === 202 && /请输入验证码|操作异常/.test(body));
+  const errorText = `${info?.error || ''} ${info?.error_description || ''}`;
+  const urlHit = /antispiderShowVerify|processVerify|verify\.ac|captcha|slider|risk/i.test(currentUrl);
+  const bodyHit = /invalid_verify|请输入图片中的验证码|操作异常，请输入图片中的验证码|滑块验证|拖动滑块|请完成安全验证|人脸核验|二次验证/.test(body);
+  const jsonHit = !!info && /verify|captcha|slider|risk|验证|人脸|滑块/i.test(errorText);
+  const isVerify = jsonHit || (urlHit && bodyHit) || ((status === 202 || status === 403) && bodyHit);
   if (!isVerify) return null;
   let base = 'https://mooc1-api.chaoxing.com';
   try { base = new URL(currentUrl).origin; } catch { /* default */ }
-  const verifyUrl = String(info?.verify_path || (currentUrl.includes('antispiderShowVerify') ? currentUrl : `${base}/antispiderShowVerify.ac?app=1`));
+  const verifyUrl = String(info?.verify_path || info?.redirect_url || info?.url || (urlHit ? currentUrl : `${base}/antispiderShowVerify.ac?app=1`));
   const unlockUrl = String(info?.unlock_form_path || `${base}/json/processVerify.ac`);
   const imageUrl = String(info?.verify_png_path || `${base}/processVerifyPng.ac`);
-  const message = String(info?.error_description || '学习通要求验证码/安全验证，请在弹窗中完成验证');
-  return new VerificationRequiredError(message, { verifyUrl, unlockUrl, imageUrl, status });
+  const message = String(info?.error_description || info?.msg || '学习通要求完成安全验证，请在弹窗中完成验证');
+  return new VerificationRequiredError(message, { verifyUrl, unlockUrl, imageUrl, status, kind: verificationKind(body, info) });
 }
 
 export interface RequestOptions {
@@ -134,6 +150,49 @@ export interface ChaoxingResponse {
   finalUrl: string;
   text: string;
   headers: Headers;
+}
+
+function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; headers?: Record<string, string> }): Record<string, string> {
+  let target: URL;
+  try { target = new URL(url); } catch { target = new URL('https://mooc1.chaoxing.com/'); }
+  const mobile = Boolean(opts.mobile);
+  const method = (opts.method || 'GET').toUpperCase();
+  const explicit = opts.headers || {};
+  const isApi = target.hostname === 'mooc1-api.chaoxing.com' || target.hostname === 'mobilelearn.chaoxing.com';
+  const isPassport = target.hostname === 'passport2.chaoxing.com';
+  const isNavigation = !isApi && !isPassport && (method === 'GET' || method === 'HEAD');
+  const referer = explicit.Referer || explicit.referer || '';
+  const defaultReferer = isApi || target.hostname === 'mobilelearn.chaoxing.com'
+    ? 'https://mooc1.chaoxing.com/'
+    : `${target.origin}/`;
+  const effectiveReferer = referer || defaultReferer;
+  let refererUrl: URL | null = null;
+  try { refererUrl = effectiveReferer ? new URL(effectiveReferer) : null; } catch { refererUrl = null; }
+  const rootDomain = (host: string) => host.split('.').slice(-2).join('.');
+  const fetchSite = refererUrl
+    ? (refererUrl.hostname === target.hostname ? 'same-origin' : (rootDomain(refererUrl.hostname) === rootDomain(target.hostname) ? 'same-site' : 'cross-site'))
+    : 'none';
+  const defaultOrigin = isPassport ? target.origin : 'https://mooc1.chaoxing.com';
+  const headers: Record<string, string> = {
+    'User-Agent': mobile ? UA_MOBILE : UA_DESKTOP,
+    Accept: isApi ? 'application/json, text/plain, */*' : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'Accept-Encoding': 'gzip, deflate, br',
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Site': fetchSite,
+    'Sec-Fetch-Mode': isNavigation ? 'navigate' : 'cors',
+    'Sec-Fetch-Dest': isNavigation ? 'document' : 'empty',
+    ...(isNavigation ? { 'Sec-Fetch-User': '?1' } : {}),
+    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua-mobile': mobile ? '?1' : '?0',
+    'sec-ch-ua-platform': mobile ? '"Android"' : '"Windows"',
+    Referer: defaultReferer,
+    ...(method !== 'GET' && method !== 'HEAD' && !explicit.Origin ? { Origin: defaultOrigin } : {}),
+    ...explicit,
+  };
+  return headers;
 }
 
 export class ChaoxingClient {
@@ -188,15 +247,11 @@ export class ChaoxingClient {
     let body = opts.body;
     const maxRedirects = opts.allowRedirect === false ? 0 : (opts.maxRedirects ?? 6);
     for (let redirect = 0; redirect <= maxRedirects; redirect++) {
-      const wait = this.lastRequestAt + this.minIntervalMs - Date.now();
+      const jitter = this.minIntervalMs > 0 ? this.minIntervalMs * (0.75 + Math.random() * 0.5) : 0;
+      const wait = this.lastRequestAt + jitter - Date.now();
       if (wait > 0) await sleep(wait);
       this.lastRequestAt = Date.now();
-      const headers: Record<string, string> = {
-        'User-Agent': opts.mobile ? UA_MOBILE : UA_DESKTOP,
-        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
-        ...opts.headers,
-      };
+      const headers: Record<string, string> = browserHeaders(currentUrl, { mobile: opts.mobile, method, headers: opts.headers });
       const cookie = this.jar.header();
       if (cookie) headers.Cookie = cookie;
       let res: Response;
@@ -518,13 +573,21 @@ export class ChaoxingClient {
   async fetchBinary(url: string, referer = 'https://mooc1.chaoxing.com/'): Promise<{ buffer: Buffer; contentType: string }> {
     let currentUrl = url;
     for (let redirect = 0; redirect <= 4; redirect++) {
-      const wait = this.lastRequestAt + this.minIntervalMs - Date.now();
+      const jitter = this.minIntervalMs > 0 ? this.minIntervalMs * (0.75 + Math.random() * 0.5) : 0;
+      const wait = this.lastRequestAt + jitter - Date.now();
       if (wait > 0) await sleep(wait);
       this.lastRequestAt = Date.now();
       const headers: Record<string, string> = {
         'User-Agent': UA_DESKTOP,
         Accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
         Referer: referer,
+        'Sec-Fetch-Site': 'same-site',
+        'Sec-Fetch-Mode': 'no-cors',
+        'Sec-Fetch-Dest': 'image',
+        'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+        'sec-ch-ua-mobile': '?0',
+        'sec-ch-ua-platform': '"Windows"',
       };
       const cookie = this.jar.header();
       if (cookie) headers.Cookie = cookie;

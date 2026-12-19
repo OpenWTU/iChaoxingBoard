@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { route } from '../shared.ts';
 import {
   cancelVerification,
+  confirmVerification,
   getPendingVerification,
   getVerificationCaptcha,
   submitVerificationCode,
@@ -24,6 +25,12 @@ router.get('/verification/:id/captcha', route(async (req, res) => {
 
 router.post('/verification/:id/submit', route(async (req, res) => {
   const result = await submitVerificationCode(String(req.params.id), String(req.body?.code || ''));
+  if (result.ok && result.requeuedJobId) kickAutomationWorker();
+  res.json(result);
+}));
+
+router.post('/verification/:id/confirm', route(async (req, res) => {
+  const result = await confirmVerification(String(req.params.id));
   if (result.ok && result.requeuedJobId) kickAutomationWorker();
   res.json(result);
 }));

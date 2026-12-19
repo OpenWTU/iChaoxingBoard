@@ -52,6 +52,11 @@ class VideoBackgroundPlayer(
     } catch (_: Throwable) {
         ""
     }
+    private val fingerprintScript: String = try {
+        context.assets.open("study-browser-fingerprint.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+    } catch (_: Throwable) {
+        ""
+    }
 
     private var webView: WebView? = null
 
@@ -133,14 +138,14 @@ class VideoBackgroundPlayer(
             override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(v, url, favicon)
                 if (finished || released) return
-                v?.evaluateJavascript(VISIBILITY_GUARD_JS, null)
+                v?.evaluateJavascript(fingerprintScript + "\n" + VISIBILITY_GUARD_JS, null)
             }
 
             override fun onPageFinished(v: WebView?, url: String?) {
                 super.onPageFinished(v, url)
                 if (finished || released || url == null || !url.startsWith("http")) return
                 syncCookiesToNode(url)
-                v?.evaluateJavascript(VISIBILITY_GUARD_JS, null)
+                v?.evaluateJavascript(fingerprintScript + "\n" + VISIBILITY_GUARD_JS, null)
                 handler.postDelayed({ injectPlayer() }, 250)
             }
 

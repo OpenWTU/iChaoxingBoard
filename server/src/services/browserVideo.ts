@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BROWSER_FINGERPRINT_SCRIPT } from './browserFingerprint.ts';
 import {
   VIDEO_PAGE_STATE_EXPRESSION,
   VIDEO_PLAYBACK_SHIELD_SCRIPT,
@@ -254,6 +255,7 @@ export async function playVideoInBrowser(opts: BrowserVideoOptions): Promise<Bro
     await conn.send('Runtime.enable', {}, sessionId);
     await conn.send('Network.enable', {}, sessionId);
     // 每个新文档在页面脚本之前装好后台可见性保护和顶层 iframe 状态总线。
+    await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: BROWSER_FINGERPRINT_SCRIPT }, sessionId);
     await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: VIDEO_PLAYBACK_SHIELD_SCRIPT }, sessionId);
     await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: buildVideoTopBusScript(opts.objectId) }, sessionId);
     await conn.send('Page.addScriptToEvaluateOnNewDocument', { source: buildVideoFrameReporterScript(opts.objectId) }, sessionId);

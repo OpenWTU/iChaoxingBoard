@@ -227,6 +227,7 @@ export function initializeDatabase(db: any): void {
       verify_url TEXT NOT NULL,
       unlock_url TEXT NOT NULL DEFAULT '',
       image_url TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'generic',
       status TEXT NOT NULL DEFAULT 'pending',
       message TEXT DEFAULT '',
       attempts INTEGER NOT NULL DEFAULT 0,
@@ -287,6 +288,7 @@ export function initializeDatabase(db: any): void {
     ['rank_updated_at', 'TEXT'],
   ]);
   addMissingColumns('tasks', [['score', 'REAL']]);
+  addMissingColumns('verification_sessions', [['kind', "TEXT NOT NULL DEFAULT 'generic'"]]);
 
   // 任务已经完成时，旧的人工/失败/取消提示不应继续挂在“当前队列”里。
   db.prepare(`

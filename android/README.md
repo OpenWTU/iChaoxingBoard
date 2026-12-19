@@ -128,3 +128,4 @@ android/app/build/outputs/apk/release/app-release.apk
 
 - 视频中途弹题：注入脚本识别 `.ans-videoquiz`/`#videoquiz-submit`/`#videoquiz-continue`，原生通过 `/api/android/video/requests/:id/quiz` 请求 Node AI 答案后回填；无答案、反爬页或人脸核验会以 `manual` 结果转人工，不盲选。
 - 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 2）。
+- 环境伪装：隐藏播放 WebView 与安全验证 WebView 使用桌面 Chrome UA，并注入 `study-browser-fingerprint.js`，统一 navigator/screen/WebGL/时区等页面指纹；验证页由应用内新 WebView 打开并注入当前 Cookie。

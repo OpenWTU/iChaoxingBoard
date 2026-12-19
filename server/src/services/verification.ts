@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { all, get, run, logActivity } from '../db.ts';
 import { nowIso } from '../time.ts';
 import { vault } from '../vault.ts';
-import { ChaoxingClient, VerificationRequiredError, parseVerificationError } from '../chaoxing/client.ts';
+import { ChaoxingClient, VerificationRequiredError, parseVerificationError, type VerificationKind } from '../chaoxing/client.ts';
 import { notifyInApp } from './notifier.ts';
 
 /** 验证码会话：自动化遇到 invalid_verify 后保留任务，用户在弹窗提交验证码，验证成功后自动重新入队。 */
@@ -14,6 +14,7 @@ export interface VerificationSession {
   verifyUrl: string;
   unlockUrl: string;
   imageUrl: string;
+  kind: VerificationKind;
   status: string;
   message: string;
   attempts: number;
@@ -33,6 +34,17 @@ export interface VerificationSubmitResult {
 
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
 
+/** 验证码流程可能刷新学习通 Cookie，必须写回保险库，否则后续请求仍用旧会话。 */
+function createVerificationClient(): ChaoxingClient {
+  const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
+  const client = new ChaoxingClient({ cookies, minIntervalMs: 0 });
+  client.onCookieChange = (updated) => {
+    vault.set('chaoxingCookies', updated.jar.toJSON());
+    vault.set('chaoxingCookieUpdatedAt', nowIso());
+  };
+  return client;
+}
+
 function toSession(row: any): VerificationSession {
   return {
     id: String(row.id),
@@ -41,6 +53,7 @@ function toSession(row: any): VerificationSession {
     verifyUrl: String(row.verify_url || ''),
     unlockUrl: String(row.unlock_url || ''),
     imageUrl: String(row.image_url || ''),
+    kind: (String(row.kind || 'generic') as VerificationKind),
     status: String(row.status || 'pending'),
     message: String(row.message || ''),
     attempts: Number(row.attempts || 0),
@@ -76,8 +89,8 @@ export function createVerificationSession(jobId: number | null, taskId: string |
     if (existing) {
       const session = toSession(existing);
       if (session.verifyUrl === error.verifyUrl) {
-        run('UPDATE verification_sessions SET updated_at = ?, expires_at = ?, message = ? WHERE id = ?', nowIso(), Date.now() + ttlMs, error.message, session.id);
-        return { ...session, message: error.message, updatedAt: nowIso(), expiresAt: Date.now() + ttlMs };
+        run('UPDATE verification_sessions SET updated_at = ?, expires_at = ?, message = ?, kind = ? WHERE id = ?', nowIso(), Date.now() + ttlMs, error.message, error.kind || 'generic', session.id);
+        return { ...session, message: error.message, kind: error.kind || 'generic', updatedAt: nowIso(), expiresAt: Date.now() + ttlMs };
       }
       run("UPDATE verification_sessions SET status = 'cancelled', updated_at = ? WHERE id = ?", nowIso(), session.id);
     }
@@ -85,10 +98,10 @@ export function createVerificationSession(jobId: number | null, taskId: string |
   const id = crypto.randomUUID();
   const now = nowIso();
   const expiresAt = Date.now() + ttlMs;
-  run(`INSERT INTO verification_sessions(id, job_id, task_id, verify_url, unlock_url, image_url, status, message, attempts, created_at, updated_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?)`,
-    id, jobId, taskId, error.verifyUrl, error.unlockUrl || '', error.imageUrl || '', error.message, now, now, expiresAt);
-  return { id, jobId, taskId, verifyUrl: error.verifyUrl, unlockUrl: error.unlockUrl || '', imageUrl: error.imageUrl || '', status: 'pending', message: error.message, attempts: 0, createdAt: now, updatedAt: now, expiresAt };
+  run(`INSERT INTO verification_sessions(id, job_id, task_id, verify_url, unlock_url, image_url, kind, status, message, attempts, created_at, updated_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, ?, ?, ?)`,
+    id, jobId, taskId, error.verifyUrl, error.unlockUrl || '', error.imageUrl || '', error.kind || 'generic', error.message, now, now, expiresAt);
+  return { id, jobId, taskId, verifyUrl: error.verifyUrl, unlockUrl: error.unlockUrl || '', imageUrl: error.imageUrl || '', kind: error.kind || 'generic', status: 'pending', message: error.message, attempts: 0, createdAt: now, updatedAt: now, expiresAt };
 }
 
 /** 返回当前等待用户处理的验证会话（含任务标题）。 */
@@ -117,7 +130,7 @@ export async function getVerificationCaptcha(id: string): Promise<string | null>
   if (!session || session.status !== 'pending' || session.expiresAt <= Date.now()) return null;
   const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
   if (!Object.keys(cookies).length) return null;
-  const client = new ChaoxingClient({ cookies, minIntervalMs: 0 });
+  const client = createVerificationClient();
   const imageUrl = session.imageUrl || new URL('/processVerifyPng.ac', session.verifyUrl).toString();
   const separator = imageUrl.includes('?') ? '&' : '?';
   try {
@@ -130,11 +143,10 @@ export async function getVerificationCaptcha(id: string): Promise<string | null>
 }
 
 /** 探测学习通会话：区分有效、仍需验证码、登录失效、其他错误。 */
-async function probeSession(): Promise<{ ok: boolean; verification?: VerificationRequiredError; authExpired?: boolean; message?: string }> {
-  const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
-  const client = new ChaoxingClient({ cookies, minIntervalMs: 0 });
+async function probeSession(client?: ChaoxingClient): Promise<{ ok: boolean; verification?: VerificationRequiredError; authExpired?: boolean; message?: string }> {
+  const active = client || createVerificationClient();
   try {
-    const res = await client.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false, allowVerification: true });
+    const res = await active.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false, allowVerification: true });
     if (res.status === 401) return { ok: false, authExpired: true, message: '学习通登录已失效，请重新登录' };
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location') || '';
@@ -159,6 +171,49 @@ function parseFormAction(html: string, baseUrl: string): string {
   try { return new URL(m[1], baseUrl).toString(); } catch { return ''; }
 }
 
+function completeVerification(session: VerificationSession, now: string): VerificationSubmitResult {
+  vault.delete('chaoxingAuthExpired');
+  run("UPDATE verification_sessions SET status = 'verified', message = ?, updated_at = ? WHERE id = ?", '验证通过', now, session.id);
+  let requeuedJobId: number | undefined;
+  if (session.jobId) {
+    const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
+    if (job && job.status === 'waiting_verification') {
+      run("UPDATE automation_jobs SET status = 'queued', message = ?, progress = 0, finished_at = NULL WHERE id = ?", '验证码验证通过，继续执行', session.jobId);
+      requeuedJobId = session.jobId;
+      logActivity('automation', `安全验证通过，任务继续执行：${job.title}`, { jobId: session.jobId });
+      notifyInApp('info', '安全验证通过', `${job.title}：任务将继续执行`, job.task_id, 'automation');
+    }
+  }
+  return { ok: true, message: '验证通过，任务继续执行', requeuedJobId, status: 'verified' };
+}
+
+/** 通用验证（滑块/人脸/二维码等）完成后，由用户点击“我已完成验证”调用：探测会话，通过则续跑任务。 */
+export async function confirmVerification(id: string): Promise<VerificationSubmitResult> {
+  const session = getVerificationSession(id);
+  if (!session) return { ok: false, message: '验证会话不存在' };
+  if (session.status === 'verified') return { ok: true, message: '验证已完成', status: 'verified' };
+  if (session.status !== 'pending') return { ok: false, message: '验证会话已失效，请重新处理任务' };
+  if (session.expiresAt <= Date.now()) {
+    expireStaleSessions();
+    return { ok: false, message: '安全验证已超时，请重新处理任务' };
+  }
+  const probe = await probeSession();
+  const now = nowIso();
+  if (probe.ok) return completeVerification(session, now);
+  if (probe.authExpired) {
+    run("UPDATE verification_sessions SET status = 'expired', message = ?, updated_at = ? WHERE id = ?", probe.message || '登录已失效', now, id);
+    if (session.jobId) {
+      const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
+      if (job && job.status === 'waiting_verification') {
+        run("UPDATE automation_jobs SET status = 'manual_required', message = ?, finished_at = ? WHERE id = ?", probe.message || '学习通登录已失效，请重新登录', now, session.jobId);
+      }
+    }
+    return { ok: false, message: probe.message || '学习通登录已失效，请重新登录', status: 'expired' };
+  }
+  run('UPDATE verification_sessions SET attempts = attempts + 1, message = ?, updated_at = ? WHERE id = ?', '安全验证尚未完成，请继续完成验证', now, id);
+  return { ok: false, message: probe.message || '安全验证尚未完成，请继续完成验证', status: 'pending' };
+}
+
 /** 提交用户输入的验证码；成功后把等待验证的自动化任务重新置为 queued。 */
 export async function submitVerificationCode(id: string, code: string): Promise<VerificationSubmitResult> {
   const session = getVerificationSession(id);
@@ -173,7 +228,7 @@ export async function submitVerificationCode(id: string, code: string): Promise<
 
   const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
   if (!Object.keys(cookies).length) return { ok: false, message: '学习通登录已失效，请重新登录' };
-  const client = new ChaoxingClient({ cookies, minIntervalMs: 0 });
+  const client = createVerificationClient();
 
   let actionUrl = '';
   try {
@@ -203,22 +258,9 @@ export async function submitVerificationCode(id: string, code: string): Promise<
     submitMessage = (error as Error).message;
   }
 
-  const probe = await probeSession();
+  const probe = await probeSession(client);
   const now = nowIso();
-  if (probe.ok) {
-    run("UPDATE verification_sessions SET status = 'verified', message = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?", '验证通过', now, id);
-    let requeuedJobId: number | undefined;
-    if (session.jobId) {
-      const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
-      if (job && job.status === 'waiting_verification') {
-        run("UPDATE automation_jobs SET status = 'queued', message = ?, progress = 0, finished_at = NULL WHERE id = ?", '验证码验证通过，继续执行', session.jobId);
-        requeuedJobId = session.jobId;
-        logActivity('automation', `验证码验证通过，任务继续执行：${job.title}`, { jobId: session.jobId });
-        notifyInApp('info', '验证码验证通过', `${job.title}：任务将继续执行`, job.task_id, 'automation');
-      }
-    }
-    return { ok: true, message: '验证通过，任务继续执行', requeuedJobId, status: 'verified' };
-  }
+  if (probe.ok) return completeVerification(session, now);
 
   if (probe.authExpired) {
     run("UPDATE verification_sessions SET status = 'expired', message = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?", probe.message || '登录已失效', now, id);

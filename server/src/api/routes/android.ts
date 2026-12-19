@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { isAndroidShell } from '../../services/androidVideo.ts';
 import { mergeAndroidWebViewCookies } from '../../services/session.ts';
+import { vault } from '../../vault.ts';
 import {
   finishAndroidVideo,
   getAndroidVideoConfig,
@@ -24,6 +25,13 @@ function requireAndroidBridge(req: any, res: any, next: any) {
   return next();
 }
 androidRouter.use('/android/video', requireAndroidBridge);
+
+/** Android 壳打开验证页前获取当前会话 Cookie（仅桥 token 可访问）。 */
+androidRouter.get('/android/cookies', requireAndroidBridge, (_req, res) => {
+  const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
+  const cookie = Object.entries(cookies).filter(([, value]) => value != null && value !== '').map(([name, value]) => `${name}=${value}`).join('; ');
+  res.json({ cookie });
+});
 
 androidRouter.get('/android/video/pending', (_req, res) => {
   res.json({ request: listPendingAndroidVideo() });
