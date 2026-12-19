@@ -243,6 +243,7 @@ POST   /api/android/video/requests/:id/result     回传播放结果
 GET    /api/verification/pending                  获取等待验证码的会话
 GET    /api/verification/:id/captcha              获取验证码图片 data URL
 POST   /api/verification/:id/submit               提交验证码并自动继续任务
+POST   /api/verification/:id/confirm              通用验证完成后确认并继续任务
 POST   /api/verification/:id/cancel               取消验证码验证
 ```
 

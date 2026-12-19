@@ -680,6 +680,7 @@ filesDir/node-data/
 | GET | `/api/verification/pending` | 获取当前等待验证码的会话（含任务标题） |
 | GET | `/api/verification/:id/captcha` | 获取验证码图片 data URL |
 | POST | `/api/verification/:id/submit` | 提交验证码，body：`{ code }`；成功后任务自动继续 |
+| POST | `/api/verification/:id/confirm` | 通用验证完成后确认；后端探测会话，通过后自动继续任务 |
 | POST | `/api/verification/:id/cancel` | 取消验证码验证 |
 
 ### 14.5 通知与设置
@@ -705,6 +706,7 @@ filesDir/node-data/
 | GET | `/api/android/video/pending` | 领取待播放请求 |
 | GET | `/api/android/video/requests/:id` | 获取播放配置（含 Cookie） |
 | POST | `/api/android/video/cookies` | 隐藏 WebView 把有效会话 Cookie 回传 Node 保险库 |
+| GET | `/api/android/cookies` | Android 验证页 WebView 获取当前会话 Cookie（桥 token 保护） |
 | POST | `/api/android/video/requests/:id/progress` | 回传进度和日志 |
 | POST | `/api/android/video/requests/:id/quiz` | 提交页面弹题，返回 AI 答案或 `manual` |
 | POST | `/api/android/video/requests/:id/result` | 回传播放结果 |
