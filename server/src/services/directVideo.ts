@@ -115,11 +115,11 @@ export function buildDirectLogUrl(input: {
   return `https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/${encodeURIComponent(course.cpi || '')}/${encodeURIComponent(dtoken)}?${params.toString()}`;
 }
 
-export async function fetchVideoStatus(client: ChaoxingClient, job: ChapterJob): Promise<VideoStatus> {
+export async function fetchVideoStatus(client: ChaoxingClient, job: ChapterJob, fresh = false): Promise<VideoStatus> {
   const fid = client.jar.get('fid') || '';
   const res = await client.request(
     `https://mooc1.chaoxing.com/ananas/status/${encodeURIComponent(String(job.objectid || ''))}?k=${encodeURIComponent(fid)}&flag=normal`,
-    { headers: VIDEO_HEADERS },
+    { headers: VIDEO_HEADERS, cache: fresh ? 'refresh' : 'default' },
   );
   if (res.status >= 400) throw new Error(`视频状态接口不可用（HTTP ${res.status}）`);
   let info: any;
@@ -214,7 +214,7 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
       if (rts.length > 1) rtIndex++;
       await sleep(1200 + Math.floor(Math.random() * 1200));
       try {
-        const fresh = await fetchVideoStatus(client, job);
+        const fresh = await fetchVideoStatus(client, job, true);
         duration = fresh.duration;
         dtoken = fresh.dtoken;
       } catch (error) {

@@ -1,7 +1,7 @@
 import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
 import { getChaoxingClient } from './session.ts';
-import { AuthError, ChaoxingClient, VerificationRequiredError, verificationKind } from '../chaoxing/client.ts';
+import { AuthError, ChaoxingClient, VerificationRequiredError, verificationKind, invalidateHttpResponseCache } from '../chaoxing/client.ts';
 import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
 import { classifyQuestionType, cleanText, parseDeadline } from '../chaoxing/parsers.ts';
 import { decodeFontText } from '../chaoxing/fontDecoder.ts';
@@ -844,7 +844,7 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
       await client.request(ajaxUrl, { headers: { Referer: referer } });
       for (const wait of [500, 1000]) {
         await sleep(wait);
-        const check = await client.fetchCoursePoints(parsedCourse);
+        const check = await client.fetchCoursePoints(parsedCourse, { fresh: true });
         if (check.find((p) => p.id === pointId)?.completed) return true;
       }
       await sleep(600);
@@ -949,7 +949,7 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
   results.push(...videoResults);
   for (const item of otherItems) results.push(await executePoint(item));
   // 重新读取章节完成状态
-  const points = await client.fetchCoursePoints(parsedCourse);
+  const points = await client.fetchCoursePoints(parsedCourse, { fresh: true });
   const point = points.find((p) => p.id === pointId);
   if (point?.completed) {
     appendLog(job.id, '学习通已确认章节完成');
@@ -1044,6 +1044,10 @@ async function processQueuedJob(job: AutomationJob): Promise<void> {
     }
   } finally {
     jobAborts.delete(job.id);
+    // 任务状态可能已变化：失效与课程进度相关的缓存（保留课表/排名等低频缓存），下次按需重新拉取。
+    invalidateHttpResponseCache([
+      /studentcourse/i, /knowledge\/cards/i, /backclazzdata/i, /ananas\/status/i, /stucoursemiddle/i,
+    ]);
   }
 }
 

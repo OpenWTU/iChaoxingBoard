@@ -92,6 +92,87 @@ function markVerifyCooldown(): void {
   if (VERIFY_COOLDOWN_MS > 0) verifyCooldownUntil = Date.now() + VERIFY_COOLDOWN_MS;
 }
 
+// ---- 只读 GET 响应缓存：按需获取、按接口设 TTL，减少重复请求 ----
+// 只在 GET 且带 TTL 规则的只读接口上生效；任务完成/失败后清空，确认类请求可显式绕过。
+interface CachedHttpResponse { expiresAt: number; status: number; finalUrl: string; text: string; headerPairs: Array<[string, string]>; }
+const httpResponseCache = new Map<string, CachedHttpResponse>();
+const HTTP_CACHE_MAX_ENTRIES = 400;
+
+/** URL 里的时间戳/防缓存参数不参与缓存键，否则每次都命中不了。 */
+function normalizedCacheUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const param of ['_', 't', '_t', '_dc', 'curTime', 'timestamp', '_r']) u.searchParams.delete(param);
+    u.hash = '';
+    // 参数排序保证同一接口不同参数顺序得到同一个键
+    const sorted = [...u.searchParams.entries()].sort((a, b) => (a[0] + '=' + a[1]).localeCompare(b[0] + '=' + b[1]));
+    u.search = '';
+    for (const [k, v] of sorted) u.searchParams.append(k, v);
+    return u.toString();
+  } catch { return url; }
+}
+
+/** 接口 TTL 规则：仅纯读取类 GET；有副作用的任务点/进度/提交接口不在此列。 */
+function cacheTtlMsFor(url: string): number {
+  if (String(process.env.STUDY_HTTP_CACHE || '1') === '0') return 0;
+  const lower = url.toLowerCase();
+  // 登录、验证、状态变更类请求永不缓存
+  if (/passport2?\.chaoxing\.com|antispider|processverify|fanyalogin|getauthstatus/.test(lower)) return 0;
+  if (/multimedia\/log\/|ananas\/job\/|studentstudyajax|\/work\/submit|\/exam-ans\/.*submit|verification|\/login/.test(lower)) return 0;
+  if (/\/getmylessons/.test(lower)) return 6 * 60 * 60_000;                     // 课表：term 内基本固定
+  if (/\/visit\/stucoursemiddle/.test(lower)) return 15 * 60_000;               // 课程外壳/enc/openc
+  if (/statistics-std/.test(lower)) return 30 * 60_000;                          // 排名统计
+  if (/\/mycourse\/backclazzdata/.test(lower)) return 60_000;                    // 课程列表/会话校验
+  if (/\/mooc2-ans\/mycourse\/studentcourse/.test(lower)) return 180_000;       // 章节任务点列表
+  if (/\/knowledge\/cards/.test(lower)) return 180_000;                          // 章节卡片（任务点）
+  if (/\/ananas\/status\//.test(lower)) return 15_000;                          // 视频状态/dtoken
+  if (/\/work\/stu-work|\/exam-ans\/exam\/phone\/examcode/.test(lower)) return 120_000;
+  if (/\/v2\/apis\/active\/student\/activelist/.test(lower)) return 300_000;    // 课堂活动
+  if (/getnotifylist/.test(lower)) return 300_000;                               // 通知列表
+  if (/\/knowledge\/cards/.test(lower)) return 180_000;
+  return 0;
+}
+
+function buildCacheKey(method: string, url: string, accountKey: string): string {
+  // 用账号标识分区；会话 Cookie 轮换不影响缓存命中，换账号后自然隔离。
+  const accountHash = crypto.createHash('sha1').update(accountKey || 'anon').digest('hex').slice(0, 12);
+  return `${method} ${normalizedCacheUrl(url)} ${accountHash}`;
+}
+
+function getCachedResponse(key: string): ChaoxingResponse | null {
+  const hit = httpResponseCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) { httpResponseCache.delete(key); return null; }
+  return { status: hit.status, finalUrl: hit.finalUrl, text: hit.text, headers: new Headers(hit.headerPairs) };
+}
+
+function storeCachedResponse(key: string, ttlMs: number, res: ChaoxingResponse): void {
+  if (ttlMs <= 0) return;
+  if (res.status !== 200 || !res.text) return;
+  if (/passport2\.chaoxing\.com|invalid_verify|antispiderShowVerify|processVerifyPng/.test(res.text)) return;
+  if (httpResponseCache.size >= HTTP_CACHE_MAX_ENTRIES) {
+    const oldest = httpResponseCache.keys().next().value;
+    if (oldest !== undefined) httpResponseCache.delete(oldest);
+  }
+  httpResponseCache.set(key, {
+    expiresAt: Date.now() + ttlMs, status: res.status, finalUrl: res.finalUrl, text: res.text,
+    headerPairs: [...res.headers.entries()],
+  });
+}
+
+/** 状态变化（任务完成/失败/验证通过）后清空 HTTP 缓存，保证下次读到最新进度。 */
+export function clearHttpResponseCache(): void { httpResponseCache.clear(); }
+
+/** 只失效与课程进度相关的缓存，保留课表/排名/通知等低频数据。 */
+export function invalidateHttpResponseCache(patterns: RegExp[]): void {
+  for (const key of [...httpResponseCache.keys()]) {
+    if (patterns.some((p) => p.test(key))) httpResponseCache.delete(key);
+  }
+}
+
+/** 仅用于诊断/测试：当前缓存条数。 */
+export function httpResponseCacheSize(): number { return httpResponseCache.size; }
+
 export class ChaoxingError extends Error {
   status?: number;
   code?: string;
@@ -185,6 +266,8 @@ export interface RequestOptions {
   retry?: boolean;
   /** 内部使用：允许返回验证码页面/响应而不抛出 VerificationRequiredError。 */
   allowVerification?: boolean;
+  /** GET 缓存策略：default=按接口 TTL 读写缓存；bypass=完全绕过；refresh=绕过读取但成功后写入。 */
+  cache?: 'default' | 'bypass' | 'refresh';
 }
 
 export interface ChaoxingResponse {
@@ -268,11 +351,24 @@ export class ChaoxingClient {
   isCookiePresent(): boolean { return this.jar.map.size > 0; }
 
   async request(url: string, opts: RequestOptions = {}): Promise<ChaoxingResponse> {
+    const method = (opts.method || 'GET').toUpperCase();
+    const cacheMode = opts.cache ?? 'default';
+    // 只缓存真实客户端（minIntervalMs>0）的只读 GET；测试/验证流程（minIntervalMs=0）不缓存。
+    const ttlMs = (cacheMode === 'default' || cacheMode === 'refresh') && method === 'GET' && this.minIntervalMs > 0 && !opts.body
+      ? cacheTtlMsFor(url) : 0;
+    const accountKey = this.jar.get('_uid') || this.jar.get('UID') || 'anon';
+    const cacheKey = ttlMs > 0 ? buildCacheKey(method, url, accountKey) : '';
+    if (cacheKey && cacheMode === 'default') {
+      const cached = getCachedResponse(cacheKey);
+      if (cached) return cached;
+    }
     const maxAttempts = isRetryableMethod(opts.method, opts.retry) ? 3 : 1;
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await this.requestOnce(url, opts);
+        const response = await this.requestOnce(url, opts);
+        if (cacheKey) storeCachedResponse(cacheKey, ttlMs, response);
+        return response;
       } catch (error) {
         lastError = error;
         if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
@@ -445,7 +541,8 @@ export class ChaoxingClient {
 
   async validateSession(): Promise<boolean> {
     try {
-      const res = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false });
+      // 会话校验必须读实时状态，不能被课程列表缓存影响（否则已失效会话会被缓存掩盖）。
+      const res = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { allowRedirect: false, cache: 'bypass' });
       if (res.status === 401) return false;
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location') || '';
@@ -495,9 +592,10 @@ export class ChaoxingClient {
     return { finalUrl: res.finalUrl, enc, openc, cpi };
   }
 
-  async fetchCoursePoints(course: ParsedCourse) {
+  async fetchCoursePoints(course: ParsedCourse, opts: { fresh?: boolean } = {}) {
     const url = `https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid=${encodeURIComponent(course.courseId)}&clazzid=${encodeURIComponent(course.classId)}&cpi=${encodeURIComponent(course.cpi || '0')}&ut=s`;
-    const res = await this.request(url);
+    // 章节完成确认必须读实时数据；同步/展示可以使用短 TTL 缓存。
+    const res = await this.request(url, opts.fresh ? { cache: 'bypass' } : {});
     if (res.text.includes('passport2.chaoxing.com')) throw new AuthError('学习通登录已失效，请重新登录');
     return parseCoursePoints(res.text);
   }
