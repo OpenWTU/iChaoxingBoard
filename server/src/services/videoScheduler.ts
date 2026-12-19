@@ -2,12 +2,14 @@
 
 export class VideoRateLimiter {
   private nextAt = 0;
-  constructor(private readonly minIntervalMs: number) {}
+  constructor(private readonly minIntervalMs: number, private readonly jitterMs = 0) {}
 
   async wait(): Promise<void> {
     const now = Date.now();
     const waitMs = Math.max(0, this.nextAt - now);
-    this.nextAt = Math.max(now, this.nextAt) + this.minIntervalMs;
+    // 与旧项目一致：固定间隔外再加一点随机抖动，避免多条并发上报严格同拍。
+    const jitter = this.jitterMs > 0 ? Math.random() * this.jitterMs : 0;
+    this.nextAt = Math.max(now, this.nextAt) + this.minIntervalMs + jitter;
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
 }
@@ -18,8 +20,9 @@ let sharedInterval = -1;
 /** 全局限速：同一 Node 进程里所有视频上报共用，而不是每个 worker 各自限速。 */
 export function getVideoRateLimiter(): VideoRateLimiter {
   const interval = Math.max(250, Number(process.env.STUDY_VIDEO_REPORT_INTERVAL_MS) || 2000);
+  const jitter = interval >= 1000 ? 800 : 0;
   if (!sharedLimiter || sharedInterval !== interval) {
-    sharedLimiter = new VideoRateLimiter(interval);
+    sharedLimiter = new VideoRateLimiter(interval, jitter);
     sharedInterval = interval;
   }
   return sharedLimiter;

@@ -1073,6 +1073,12 @@ function getSettingBool(key: string, fallback: boolean): boolean {
   try { return Boolean(JSON.parse(row.value)); } catch { return fallback; }
 }
 
+/** 是否有排队/执行中/等待验证的任务（自动同步应在这些时段让路，避免叠加请求触发风控）。 */
+export function hasActiveAutomation(): boolean {
+  const row = get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_jobs WHERE status IN ('queued', 'running', 'waiting_verification')");
+  return Number(row?.n || 0) > 0;
+}
+
 export function kickAutomationWorker(): void {
   setTimeout(() => { void drainQueue().catch((e) => console.error('[automation]', e)); }, 50);
 }

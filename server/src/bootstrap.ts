@@ -3,7 +3,8 @@ import { HOST, PORT, APP_NAME, APP_VERSION, DATA_DIR } from './config.ts';
 import { getAccountStatus } from './services/session.ts';
 import { syncAll, getSyncStatus } from './services/sync.ts';
 import { startReminderLoop, stopReminderLoop } from './services/reminders.ts';
-import { startAutomationLoop, stopAutomationLoop } from './services/automation.ts';
+import { hasActiveAutomation, startAutomationLoop, stopAutomationLoop } from './services/automation.ts';
+import { getPendingVerification } from './services/verification.ts';
 import { hasActiveAndroidVideo } from './services/androidVideo.ts';
 import { getSetting, setSetting, logActivity } from './db.ts';
 
@@ -12,12 +13,15 @@ let syncTimer: NodeJS.Timeout | null = null;
 function maybeAutoSync(): void {
   if (!getSetting<boolean>('autoSyncEnabled', true)) return;
   if (getSyncStatus().inFlight) return;
-  const minutes = Math.max(10, Number(getSetting('syncIntervalMinutes', 30)));
+  const minutes = Math.max(10, Number(getSetting('syncIntervalMinutes', 60)));
   const last = Number(getSetting('lastAutoSyncAtMs', 0));
   if (Date.now() - last < minutes * 60_000) return;
   if (!getAccountStatus().bound) return;
   // 隐藏 WebView 播放期间不跑自动同步：学习通 Cookie 可能被页面刷新，而 Node 侧旧 Cookie 校验失败会误标登录失效。
   if (process.env.STUDY_ANDROID_SHELL === '1' && hasActiveAndroidVideo()) return;
+  // 自动化任务进行中或正在等待验证码时不叠加后台同步请求（旧项目只做按需请求，因此几乎不触发验证码）。
+  if (hasActiveAutomation()) return;
+  if (getPendingVerification()) return;
   setSetting('lastAutoSyncAtMs', Date.now());
   void syncAll('auto').catch((error) => console.error('[auto-sync]', error));
 }

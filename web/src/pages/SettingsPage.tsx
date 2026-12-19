@@ -36,7 +36,7 @@ export default function SettingsPage() {
   const [loginPass, setLoginPass] = useState('');
   const [reloginBusy, setReloginBusy] = useState(false);
   // general form
-  const [general, setGeneral] = useState({ autoSyncEnabled: true, autoPlanEnabled: true, syncNotices: true, syncIntervalMinutes: 30, reminderOffsets: [4320, 1440, 180, 60] as number[] });
+  const [general, setGeneral] = useState({ autoSyncEnabled: true, autoPlanEnabled: true, syncNotices: true, syncIntervalMinutes: 60, reminderOffsets: [4320, 1440, 180, 60] as number[] });
   // ai form
   const [ai, setAi] = useState({
     enabled: false, endpoint: '', model: '', apiKey: '', autoSubmit: false,

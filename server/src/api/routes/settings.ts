@@ -24,7 +24,7 @@ router.get('/settings', (_req, res) => {
       autoSyncEnabled: getSetting('autoSyncEnabled', true),
       autoPlanEnabled: getSetting('autoPlanEnabled', true),
       syncNotices: getSetting('syncNotices', true),
-      syncIntervalMinutes: getSetting('syncIntervalMinutes', 30),
+      syncIntervalMinutes: getSetting('syncIntervalMinutes', 60),
       reminderOffsets: getSetting('reminderOffsets', [4320, 1440, 180, 60]),
     },
     account: getAccountStatus(),

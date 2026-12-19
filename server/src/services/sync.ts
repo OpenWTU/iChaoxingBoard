@@ -158,11 +158,19 @@ async function doSync(mode: string): Promise<SyncSummary> {
             if (matched) course = courseMap.get(`${matched.courseId}:${matched.classId}`);
           }
         }
-        let detail: { startAt: string | null; deadline: string | null; score: number | null; completedAt: string | null; rawText?: string } = {
-          startAt: null, deadline: null, score: null, completedAt: null,
-        };
+        // 已完成的作业/考试不再每次都拉详情页：旧项目只做按需请求，批量拉已完成详情会产生
+        // 几十个额外请求，容易触发学习通验证码。只有首次同步或本地还没有截止/成绩时才拉详情。
+        const existingTask = get<any>('SELECT deadline, start_at, score, completed_at, description FROM tasks WHERE id = ?', taskId(t.sourceId));
+        const canReuseDetail = sourceCompleted && existingTask
+          && Boolean(existingTask.deadline || existingTask.completed_at || existingTask.score != null || existingTask.description);
+        let detail: { startAt: string | null; deadline: string | null; score: number | null; completedAt: string | null; rawText?: string } = canReuseDetail
+          ? {
+              startAt: existingTask.start_at, deadline: existingTask.deadline, score: existingTask.score,
+              completedAt: existingTask.completed_at, rawText: existingTask.description || undefined,
+            }
+          : { startAt: null, deadline: null, score: null, completedAt: null };
         try {
-          if (t.detailUrl) detail = await client.fetchDetailDeadline(t.detailUrl);
+          if (t.detailUrl && !canReuseDetail) detail = await client.fetchDetailDeadline(t.detailUrl);
         } catch (error) {
           summary.warnings.push(`读取${sourceCompleted ? '已完成' : ''}${t.kind === 'exam' ? '考试' : '作业'}详情失败：${t.title}（${(error as Error).message}）`);
         }
@@ -227,17 +235,23 @@ async function doSync(mode: string): Promise<SyncSummary> {
         summary.warnings.push(`${course.name} 章节同步失败：${(error as Error).message}`);
       }
 
-      try {
-        const ranking = await client.fetchCourseRanking(course);
-        if (ranking) {
-          run(`UPDATE courses SET course_rank = ?, rank_total = ?, rank_task_done = ?, rank_task_total = ?,
-                rank_discussions = ?, rank_visits = ?, rank_study_days = ?, rank_updated_at = ? WHERE id = ?`,
-            ranking.rank, ranking.total, ranking.taskDone, ranking.taskTotal,
-            ranking.discussions, ranking.visits, ranking.studyDays, nowIso(), stored.id);
-          summary.rankings++;
+      // 排名接口每门课要发 2–3 个请求；自动同步时只每 24 小时刷新一次，手动同步才强制刷新。
+      const autoSync = mode === 'auto';
+      const rankRow = get<{ rank_updated_at: string | null }>('SELECT rank_updated_at FROM courses WHERE id = ?', stored.id);
+      const rankFresh = Boolean(rankRow?.rank_updated_at && Date.now() - new Date(rankRow.rank_updated_at).getTime() < 24 * 3600_000);
+      if (!autoSync || !rankFresh) {
+        try {
+          const ranking = await client.fetchCourseRanking(course);
+          if (ranking) {
+            run(`UPDATE courses SET course_rank = ?, rank_total = ?, rank_task_done = ?, rank_task_total = ?,
+                  rank_discussions = ?, rank_visits = ?, rank_study_days = ?, rank_updated_at = ? WHERE id = ?`,
+              ranking.rank, ranking.total, ranking.taskDone, ranking.taskTotal,
+              ranking.discussions, ranking.visits, ranking.studyDays, nowIso(), stored.id);
+            summary.rankings++;
+          }
+        } catch (error) {
+          summary.warnings.push(`${course.name} 排名同步失败：${(error as Error).message}`);
         }
-      } catch (error) {
-        summary.warnings.push(`${course.name} 排名同步失败：${(error as Error).message}`);
       }
 
       try {

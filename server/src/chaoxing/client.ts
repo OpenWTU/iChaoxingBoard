@@ -66,6 +66,32 @@ export class CookieJar {
 
 function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
 
+// ---- 全局限速：同一 Node 进程内所有学习通客户端共享请求节拍 ----
+// 旧项目（chaoxing-fanya）用一个全局 Session + 0.5s 限速器，且只做按需请求，几乎不触发验证码。
+// 这里让同步/自动化/会话校验等多个客户端排队发请求，避免并发扎堆触发风控。
+const REQUEST_MIN_INTERVAL_MS = Math.max(300, Number(process.env.STUDY_REQUEST_MIN_INTERVAL_MS) || 700);
+const REQUEST_JITTER_MAX_MS = Math.max(0, Number(process.env.STUDY_REQUEST_JITTER_MS ?? 250) || 0);
+const VERIFY_COOLDOWN_MS = Math.max(0, Number(process.env.STUDY_VERIFY_COOLDOWN_MS) || 180_000);
+let globalNextRequestAt = 0;
+let verifyCooldownUntil = 0;
+
+async function paceRequest(minIntervalMs: number): Promise<void> {
+  // minIntervalMs <= 0：验证码提交等紧急请求与测试，不排队。
+  if (minIntervalMs <= 0) return;
+  const inCooldown = Date.now() < verifyCooldownUntil;
+  const interval = Math.max(minIntervalMs, inCooldown ? 1800 : REQUEST_MIN_INTERVAL_MS);
+  const now = Date.now();
+  const wait = Math.max(0, globalNextRequestAt - now);
+  const jitter = REQUEST_JITTER_MAX_MS > 0 ? Math.random() * REQUEST_JITTER_MAX_MS : 0;
+  globalNextRequestAt = Math.max(now, globalNextRequestAt) + interval + jitter;
+  if (wait > 0) await sleep(wait);
+}
+
+/** 遇到验证码后进入冷却：后续所有客户端请求放慢 3 分钟，避免验证后立刻再次触发风控。 */
+function markVerifyCooldown(): void {
+  if (VERIFY_COOLDOWN_MS > 0) verifyCooldownUntil = Date.now() + VERIFY_COOLDOWN_MS;
+}
+
 export class ChaoxingError extends Error {
   status?: number;
   code?: string;
@@ -228,7 +254,7 @@ export class ChaoxingClient {
   constructor(opts: { cookies?: string | Record<string, string>; jar?: CookieJar; minIntervalMs?: number; onCookieChange?: (client: ChaoxingClient) => void } = {}) {
     this.jar = opts.jar || new CookieJar(opts.cookies || '');
     this.uid = this.jar.get('_uid') || this.jar.get('UID') || '';
-    this.minIntervalMs = opts.minIntervalMs ?? 320;
+    this.minIntervalMs = opts.minIntervalMs ?? 700;
     this.onCookieChange = opts.onCookieChange;
   }
 
@@ -268,9 +294,7 @@ export class ChaoxingClient {
     let body = opts.body;
     const maxRedirects = opts.allowRedirect === false ? 0 : (opts.maxRedirects ?? 6);
     for (let redirect = 0; redirect <= maxRedirects; redirect++) {
-      const jitter = this.minIntervalMs > 0 ? this.minIntervalMs * (0.75 + Math.random() * 0.5) : 0;
-      const wait = this.lastRequestAt + jitter - Date.now();
-      if (wait > 0) await sleep(wait);
+      await paceRequest(this.minIntervalMs);
       this.lastRequestAt = Date.now();
       const headers: Record<string, string> = browserHeaders(currentUrl, { mobile: opts.mobile, method, headers: opts.headers });
       const cookie = this.jar.header();
@@ -320,7 +344,11 @@ export class ChaoxingClient {
           } catch { /* ignore logging error */ }
         }
         const verification = parseVerificationError(res.status, text, currentUrl);
-        if (verification) throw verification;
+        if (verification) {
+          markVerifyCooldown();
+          console.log(`[chaoxing-verify] status=${res.status} kind=${verification.kind} url=${String(currentUrl).slice(0, 200)} msg=${verification.message.slice(0, 80)}`);
+          throw verification;
+        }
       }
       return { status: res.status, finalUrl: currentUrl, text, headers: res.headers };
     }
@@ -602,9 +630,7 @@ export class ChaoxingClient {
   async fetchBinary(url: string, referer = 'https://mooc1.chaoxing.com/'): Promise<{ buffer: Buffer; contentType: string }> {
     let currentUrl = url;
     for (let redirect = 0; redirect <= 4; redirect++) {
-      const jitter = this.minIntervalMs > 0 ? this.minIntervalMs * (0.75 + Math.random() * 0.5) : 0;
-      const wait = this.lastRequestAt + jitter - Date.now();
-      if (wait > 0) await sleep(wait);
+      await paceRequest(this.minIntervalMs);
       this.lastRequestAt = Date.now();
       const headers: Record<string, string> = {
         'User-Agent': UA_DESKTOP,
