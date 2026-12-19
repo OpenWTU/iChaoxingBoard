@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BROWSER_FINGERPRINT_SCRIPT } from './browserFingerprint.ts';
+import { VerificationRequiredError, verificationKind } from '../chaoxing/client.ts';
 import {
   VIDEO_PAGE_STATE_EXPRESSION,
   VIDEO_PLAYBACK_SHIELD_SCRIPT,
@@ -47,6 +48,7 @@ export interface BrowserVideoResult {
   message: string;
   cancelled?: boolean;
   manual?: boolean;
+  verification?: { verifyUrl: string; message: string; kind?: string };
 }
 
 /** 按环境变量与常见安装路径查找本机 Chromium 系浏览器（Edge / Chrome）。 */
@@ -150,6 +152,16 @@ interface VideoState {
   ended: boolean;
   rate: number;
   err: string;
+}
+
+const VERIFY_URL_RE = /antispiderShowVerify|processVerify|verifyCode|captcha|\/verify\b/i;
+
+function buildPageVerification(reason: string, fallbackUrl?: string): VerificationRequiredError {
+  const extracted = /(https?:\/\/[^\s'"<>]+)/i.exec(reason)?.[1] || '';
+  const verifyUrl = VERIFY_URL_RE.test(extracted) ? extracted
+    : (fallbackUrl && VERIFY_URL_RE.test(fallbackUrl) ? fallbackUrl : 'https://mooc1.chaoxing.com/antispiderShowVerify.ac?app=1');
+  const message = '学习通要求完成安全验证，请在弹窗中完成验证';
+  return new VerificationRequiredError(message, { verifyUrl, kind: verificationKind(`${reason} ${verifyUrl}`, {}) });
 }
 
 export async function playVideoInBrowser(opts: BrowserVideoOptions): Promise<BrowserVideoResult> {
@@ -344,6 +356,9 @@ export async function playVideoInBrowser(opts: BrowserVideoOptions): Promise<Bro
         if (lastPageState && /passport2\.chaoxing\.com/.test(String(lastPageState.url || ''))) {
           throw new Error('学习通登录已失效（页面被重定向到登录页），请重新扫码或登录');
         }
+        if (lastPageState && VERIFY_URL_RE.test(String(lastPageState.url || ''))) {
+          throw buildPageVerification(lastPageState.url);
+        }
         await sleep(1000);
       }
       if (foundPage) break;
@@ -423,10 +438,7 @@ export async function playVideoInBrowser(opts: BrowserVideoOptions): Promise<Bro
       if (opts.signal?.aborted) throw new Error('视频任务已取消');
       const pageState = await readVideoPageState(videoCtxId).catch(() => null);
       if (pageState?.antispider?.blocked) {
-        return {
-          passed: false, manual: true, duration, playedTo: currentTime,
-          message: `检测到验证/反爬拦截，已停止自动播放：${pageState.antispider.reason || '需要人工验证'}`,
-        };
+        throw buildPageVerification(pageState.antispider.reason || '');
       }
       if (pageState?.annotation && Date.now() - lastAnnotationAt > 1500) {
         lastAnnotationAt = Date.now();

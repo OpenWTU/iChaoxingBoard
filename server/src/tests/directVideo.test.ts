@@ -137,3 +137,20 @@ test('并发调度：mapVideoLimit 受全局信号量限制，automation 默认�
     if (prevAuto === undefined) delete process.env.STUDY_AUTOMATION_CONCURRENCY; else process.env.STUDY_AUTOMATION_CONCURRENCY = prevAuto;
   }
 });
+
+
+test('directVideo：持续 403 时在当前重试周期内结束并标记 forbidden', async () => {
+  let logCalls = 0;
+  const fakeClient: any = {
+    jar: { get: () => 'fid-1' }, uid: 'user-1',
+    request: async (url: string) => {
+      if (url.includes('/ananas/status/')) return { status: 200, text: JSON.stringify({ status: 'success', duration: 60, dtoken: 'dt-1' }) };
+      logCalls++;
+      return { status: 403, text: '<html>forbidden</html>' };
+    },
+  };
+  const result = await playVideoDirect({ client: fakeClient, course, job: job({ otherinfo: 'nodeId_123-rt_1' }), speed: 1, reportMinSeconds: 0, reportMaxSeconds: 0, tickMs: 100 });
+  assert.equal(result.passed, false);
+  assert.equal(result.forbidden, true);
+  assert.equal(logCalls, 3); // 1 次原始 + 2 次重试，不再进入下一轮播放
+});

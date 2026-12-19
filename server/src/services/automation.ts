@@ -1,7 +1,7 @@
 import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
 import { getChaoxingClient } from './session.ts';
-import { AuthError, ChaoxingClient, VerificationRequiredError } from '../chaoxing/client.ts';
+import { AuthError, ChaoxingClient, VerificationRequiredError, verificationKind } from '../chaoxing/client.ts';
 import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
 import { classifyQuestionType, cleanText, parseDeadline } from '../chaoxing/parsers.ts';
 import { decodeFontText } from '../chaoxing/fontDecoder.ts';
@@ -158,6 +158,13 @@ async function processVideo(client: ChaoxingClient, course: CourseRow, job: Chap
       onVideoQuiz,
       onProgress: (percent) => jobProgress(jobId, 20 + Math.round(percent * 0.75)),
       onLog: (line) => appendLog(jobId, line),
+    });
+  }
+  if (result.verification) {
+    // 页面兜底落到风控/验证页不是失败：统一转成验证会话，弹窗完成后任务自动续跑。
+    throw new VerificationRequiredError(result.verification.message || '学习通要求完成安全验证，请在弹窗中完成验证', {
+      verifyUrl: result.verification.verifyUrl,
+      kind: (result.verification.kind as any) || verificationKind(`${result.verification.message} ${result.verification.verifyUrl}`, {}),
     });
   }
   if (!result.passed && result.manual) throw new ManualRequired(result.message);

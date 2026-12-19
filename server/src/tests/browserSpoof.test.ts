@@ -51,3 +51,15 @@ test('通用验证类型识别：验证码、滑块、人脸', () => {
   const face = parseVerificationError(202, JSON.stringify({ error: 'face_verify', error_description: '请完成人脸核验', verify_path: 'https://mooc1-api.chaoxing.com/faceVerify' }), 'https://mooc1-api.chaoxing.com/faceVerify');
   assert.equal(face?.kind, 'face');
 });
+
+
+test('403 风控 HTML（【9010】操作异常）识别为验证', () => {
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width"/></head><body><div>【9010】操作异常，请输入图片中的验证码</div><form action="/html/processVerify.ac"><input name="ucode"><img id="ccc" src="/processVerifyPng.ac"></form></body></html>';
+  const error = parseVerificationError(403, html, 'https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/dt');
+  assert.ok(error, 'should detect 403 anti-spider page');
+  assert.equal(error?.kind, 'captcha');
+  assert.match(error!.verifyUrl, /antispiderShowVerify/);
+  // 常见 403 风控页：没有“图片中的验证码”字样时也能识别
+  const html2 = '<!doctype html><html><body><p>操作异常，请输入验证码</p><img src="/processVerifyPng.ac"></body></html>';
+  assert.ok(parseVerificationError(403, html2, 'https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/dt'));
+});

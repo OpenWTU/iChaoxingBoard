@@ -179,6 +179,38 @@
     }
     return '';
   }
+  /** 找当前验证页地址；优先 iframe 内的验证地址，其次顶层页面。 */
+  function currentVerifyUrl() {
+    var docs = pageDocs(window, 0);
+    for (var i = 0; i < docs.length; i++) {
+      try {
+        var u = String((docs[i].defaultView && docs[i].defaultView.location.href) || '');
+        if (/antispiderShowVerify|processVerify|verifyCode|captcha|\/verify\b/i.test(u)) return u;
+      } catch (e) {}
+    }
+    try {
+      var top = String(location.href || '');
+      if (/antispiderShowVerify|processVerify|verifyCode|captcha|\/verify\b/i.test(top)) return top;
+      return top;
+    } catch (e) {}
+    return '';
+  }
+  /** 风控/验证页不是任务失败：上报原生层，由后端创建验证会话并弹窗，完成后自动续跑。 */
+  function reportVerification(message) {
+    if (finished) return;
+    finished = true;
+    try { if (tickTimer) clearTimeout(tickTimer); } catch (e) {}
+    tickTimer = 0;
+    try { window.__studyVideoTick = null; } catch (e) {}
+    post({
+      event: 'verification',
+      requestId: requestId,
+      url: currentVerifyUrl(),
+      pageUrl: (function () { try { return String(location.href || ''); } catch (e) { return ''; } })(),
+      message: String(message || '学习通要求完成安全验证，请在弹窗中完成验证')
+    });
+  }
+
   function clickQuizContinue() {
     var docs = pageDocs(window, 0);
     try { docs = docs.concat(pageDocs(window.top, 0)); } catch (e) {}
@@ -364,6 +396,8 @@
   function scanFrame(deadline) {
     if (finished) return;
     if (isLoginPage()) { failLogin(); return; }
+    var anti = findAntispiderMessage();
+    if (anti) { reportVerification(anti); return; }
     var frame = findTargetFrame();
     if (frame) {
       onFrameFound(frame);
@@ -442,7 +476,7 @@
     if (finished) return;
     if (isLoginPage()) { failLogin(); return; }
     var anti = findAntispiderMessage();
-    if (anti) { fail(anti, { manual: true }); return; }
+    if (anti) { reportVerification(anti); return; }
     var quiz = findVideoQuiz();
     if (quiz) {
       var qkey = quiz.stem + '|' + quiz.options.join('|') + '|' + quiz.multiple;
@@ -584,6 +618,8 @@
   function boot() {
     if (finished) return;
     if (isLoginPage()) { failLogin(); return; }
+    var anti = findAntispiderMessage();
+    if (anti) { reportVerification(anti); return; }
     if (mode === 'direct') {
       waitForVideo(document, window, Date.now() + 20000);
     } else {

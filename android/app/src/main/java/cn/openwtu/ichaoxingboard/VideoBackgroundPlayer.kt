@@ -16,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceResponse
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -144,14 +145,28 @@ class VideoBackgroundPlayer(
             override fun onPageFinished(v: WebView?, url: String?) {
                 super.onPageFinished(v, url)
                 if (finished || released || url == null || !url.startsWith("http")) return
+                if (VERIFY_URL_RE.containsMatchIn(url)) {
+                    reportVerification(url, "学习通要求完成安全验证，请在弹窗中完成验证")
+                    return
+                }
                 syncCookiesToNode(url)
+                postLog("章节页已加载，正在定位视频任务点")
                 v?.evaluateJavascript(fingerprintScript + "\n" + VISIBILITY_GUARD_JS, null)
                 handler.postDelayed({ injectPlayer() }, 250)
             }
 
             override fun onReceivedError(v: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(v, request, error)
-                // 主文档加载失败通常会自动重试或停留在错误页，后续 tick 超时会给出具体报错。
+                if (request?.isForMainFrame == true) {
+                    postLog("章节页加载失败：${error?.description ?: "未知错误"}")
+                }
+            }
+
+            override fun onReceivedHttpError(v: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                super.onReceivedHttpError(v, request, errorResponse)
+                if (request?.isForMainFrame == true) {
+                    postLog("章节页请求返回 HTTP ${errorResponse?.statusCode ?: 0}")
+                }
             }
 
             /**
@@ -204,7 +219,8 @@ class VideoBackgroundPlayer(
             val now = System.currentTimeMillis()
             if (now - lastMessageAt > SILENCE_RELOAD_MS) {
                 lastMessageAt = now
-                if (!attemptReload("超过 ${SILENCE_RELOAD_MS / 1000} 秒未收到播放进度")) {
+                val currentUrl = try { webView?.url.orEmpty().take(110) } catch (_: Throwable) { "" }
+                if (!attemptReload("超过 ${SILENCE_RELOAD_MS / 1000} 秒未收到播放进度（当前页面 $currentUrl）")) {
                     failResult("视频播放长时间无响应（已自动重载 $reloadAttempts 次仍未恢复）", playedTo, duration)
                     return
                 }
@@ -326,6 +342,18 @@ class VideoBackgroundPlayer(
         val js = "(function(){var __STUDY_BRIDGE_NONCE__=" + JSONObject.quote(bridgeNonce) + ";" +
             "window.__STUDY_VIDEO_CFG__=" + cfg.toString() + ";" + scriptSource + "})();"
         view.evaluateJavascript(js, null)
+        // 诊断：注入后 6 秒仍没有 hook/播放器启动时，把页面状态回报给任务日志，便于定位加载失败原因。
+        handler.postDelayed({
+            if (finished || released || webView !== view || resultPosted) return@postDelayed
+            val probe = "(function(){try{return 'started='+(!!window.__STUDY_VIDEO_STARTED__)+';tick='+(typeof window.__studyVideoTick)+';frames='+document.querySelectorAll('iframe').length+';title='+String(document.title||'').slice(0,40)+';url='+String(location.href||'').slice(0,120);}catch(e){return 'probe-error';}})()"
+            view.evaluateJavascript(probe) { raw ->
+                if (finished || released || resultPosted) return@evaluateJavascript
+                val text = raw.orEmpty()
+                if (!text.contains("tick=function")) {
+                    postLog("播放器未启动：$text".take(180))
+                }
+            }
+        }, 6000)
     }
 
     private fun isAllowedBridgePage(): Boolean {
@@ -411,6 +439,11 @@ class VideoBackgroundPlayer(
                 }
             }
             "quiz" -> handleVideoQuiz(msg)
+            "verification" -> reportVerification(
+                msg.optString("url", ""),
+                msg.optString("message", "学习通要求完成安全验证"),
+                msg.optString("pageUrl", ""),
+            )
             "failed" -> {
                 failResult(
                     msg.optString("message", "后台播放失败"),
@@ -422,6 +455,29 @@ class VideoBackgroundPlayer(
         }
     }
 
+
+    /** 隐藏 WebView 落到验证/风控页：结果里带回验证地址，由 Node 统一创建验证弹窗并自动续跑。 */
+    private fun reportVerification(url: String, message: String, pageUrl: String = "") {
+        if (finished || released || resultPosted) return
+        val candidate = when {
+            url.startsWith("https://") -> url
+            pageUrl.startsWith("https://") -> pageUrl
+            webView?.url?.startsWith("https://") == true -> webView?.url.orEmpty()
+            else -> "https://mooc1.chaoxing.com/antispiderShowVerify.ac?app=1"
+        }
+        finishWith(
+            passed = false,
+            message = message.ifBlank { "学习通要求完成安全验证" },
+            cancelled = false,
+            played = playedTo,
+            dur = duration,
+            manual = false,
+            verification = JSONObject().apply {
+                put("verifyUrl", candidate)
+                put("message", message.ifBlank { "学习通要求完成安全验证" }.take(200))
+            },
+        )
+    }
 
     /** 视频中途弹题：交给 Node 的 AI 回调；没有答案或验证失败就转人工，绝不盲选首项。 */
     private fun handleVideoQuiz(msg: JSONObject) {
@@ -535,7 +591,15 @@ class VideoBackgroundPlayer(
         }
     }
 
-    private fun finishWith(passed: Boolean, message: String, cancelled: Boolean, played: Double, dur: Double, manual: Boolean = false) {
+    private fun finishWith(
+        passed: Boolean,
+        message: String,
+        cancelled: Boolean,
+        played: Double,
+        dur: Double,
+        manual: Boolean = false,
+        verification: JSONObject? = null,
+    ) {
         if (resultPosted) return
         resultPosted = true
         finished = true
@@ -544,6 +608,7 @@ class VideoBackgroundPlayer(
             put("passed", passed)
             if (cancelled) put("cancelled", true)
             if (manual) put("manual", true)
+            if (verification != null) put("verification", verification)
             put("message", message)
             put("playedTo", Math.round(played))
             put("duration", Math.round(dur))
@@ -622,6 +687,10 @@ class VideoBackgroundPlayer(
     companion object {
         private const val MAX_RELOAD_ATTEMPTS = 2
         private const val SILENCE_RELOAD_MS = 100_000L
+        private val VERIFY_URL_RE = Regex(
+            "antispiderShowVerify|processVerify|verifyCode|captcha|/verify\\b",
+            RegexOption.IGNORE_CASE,
+        )
 
         /** 桌面 Chrome UA：避免学习通按 Android UA 走移动端不发送网页上报的播放逻辑。 */
         private const val DESKTOP_UA =

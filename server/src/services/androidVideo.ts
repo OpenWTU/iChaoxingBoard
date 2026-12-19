@@ -29,6 +29,12 @@ export interface AndroidVideoOptions {
   onVideoQuiz?: (quiz: VideoQuiz) => Promise<string | null>;
 }
 
+export interface AndroidVerificationInfo {
+  verifyUrl: string;
+  message: string;
+  kind?: string;
+}
+
 export interface AndroidVideoResult {
   passed: boolean;
   duration: number;
@@ -36,6 +42,8 @@ export interface AndroidVideoResult {
   message: string;
   cancelled?: boolean;
   manual?: boolean;
+  /** 隐藏 WebView 落到学习通风控/验证页时上报；由上层转成验证弹窗并续跑。 */
+  verification?: AndroidVerificationInfo;
 }
 
 export interface AndroidVideoConfig {
@@ -196,7 +204,18 @@ export async function resolveAndroidVideoQuiz(id: string, quiz: VideoQuiz): Prom
   }
 }
 
-function settleAndroidVideo(id: string, body: { passed?: boolean; message?: string; playedTo?: number; duration?: number; cancelled?: boolean; manual?: boolean }): boolean {
+function parseVerificationInfo(raw: any): AndroidVerificationInfo | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const verifyUrl = String(raw.verifyUrl || raw.url || '').trim();
+  if (!/^https:\/\//i.test(verifyUrl)) return undefined;
+  return {
+    verifyUrl,
+    message: String(raw.message || '学习通要求完成安全验证，请在弹窗中完成验证').slice(0, 200),
+    kind: typeof raw.kind === 'string' ? raw.kind : undefined,
+  };
+}
+
+function settleAndroidVideo(id: string, body: { passed?: boolean; message?: string; playedTo?: number; duration?: number; cancelled?: boolean; manual?: boolean; verification?: any }): boolean {
   const state = requests.get(id);
   if (!state) return false;
   requests.delete(id);
@@ -210,13 +229,14 @@ function settleAndroidVideo(id: string, body: { passed?: boolean; message?: stri
     message: String(body.message || (body.passed ? '应用内浏览器真实播放已通过' : '应用内浏览器播放未通过')).slice(0, 300),
     cancelled: Boolean(body.cancelled),
     manual: Boolean(body.manual),
+    verification: parseVerificationInfo(body.verification),
   };
   state.resolve(result);
   return true;
 }
 
 /** 安卓端回报最终结果，解除 processVideo 的等待。 */
-export function finishAndroidVideo(id: string, body: { passed?: boolean; message?: string; playedTo?: number; duration?: number; cancelled?: boolean; manual?: boolean }): boolean {
+export function finishAndroidVideo(id: string, body: { passed?: boolean; message?: string; playedTo?: number; duration?: number; cancelled?: boolean; manual?: boolean; verification?: any }): boolean {
   return settleAndroidVideo(id, body);
 }
 

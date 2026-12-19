@@ -116,3 +116,26 @@ test('安卓挂课桥：AbortSignal 取消会立即解除等待', async () => {
   assert.equal(result.cancelled, true);
   assert.equal(result.passed, false);
 });
+
+
+test('安卓挂课桥：验证页结果透传 verifyUrl 供上层弹窗', async () => {
+  resetAndroidVideoRequestsForTest();
+  const promise = playVideoOnAndroid({
+    cookies: {},
+    course: { sourceId: 'c1', classId: 'cl1', cpi: '' },
+    knowledgeId: 'k3',
+    objectId: 'o3',
+  });
+  const pending = listPendingAndroidVideo();
+  assert.ok(pending);
+  assert.equal(finishAndroidVideo(pending.id, {
+    passed: false,
+    message: '学习通要求完成安全验证',
+    verification: { verifyUrl: 'https://mooc1.chaoxing.com/antispiderShowVerify.ac?app=1', message: '需要验证码' },
+  }), true);
+  const result = await promise;
+  assert.equal(result.passed, false);
+  assert.ok(result.verification);
+  assert.equal(result.verification?.verifyUrl, 'https://mooc1.chaoxing.com/antispiderShowVerify.ac?app=1');
+  assert.equal(result.verification?.kind, undefined);
+});

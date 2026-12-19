@@ -101,12 +101,12 @@ export class VerificationRequiredError extends ChaoxingError {
   }
 }
 
-function verificationKind(text: string, info: any): VerificationKind {
+export function verificationKind(text: string, info: any): VerificationKind {
   const all = `${text} ${JSON.stringify(info || {})}`;
   if (/人脸|face/i.test(all)) return 'face';
   if (/滑块|拖动|slider/i.test(all)) return 'slider';
   if (/二维码|扫码|qr/i.test(all)) return 'qr';
-  if (/验证码|captcha|processVerify|verify_png/i.test(all)) return 'captcha';
+  if (/验证码|captcha|processVerify|verify_png|antispiderShowVerify/i.test(all)) return 'captcha';
   if (/登录|login|passport/i.test(all)) return 'login';
   return 'generic';
 }
@@ -114,16 +114,23 @@ function verificationKind(text: string, info: any): VerificationKind {
 /** 从 202 JSON 或验证页 HTML 中解析验证码会话信息；不是验证响应时返回 null。 */
 export function parseVerificationError(status: number, text: string, currentUrl: string): VerificationRequiredError | null {
   const body = String(text || '');
+  const isHtml = /<html|<body|<form|<script/i.test(body);
   let info: any = null;
   if (body.trim().startsWith('{')) { try { info = JSON.parse(body); } catch { /* ignore */ } }
   const errorText = `${info?.error || ''} ${info?.error_description || ''}`;
   const urlHit = /antispiderShowVerify|processVerify|verify\.ac|captcha|slider|risk/i.test(currentUrl);
-  const bodyHit = /invalid_verify|请输入图片中的验证码|操作异常，请输入图片中的验证码|滑块验证|拖动滑块|请完成安全验证|人脸核验|二次验证/.test(body);
+
+  // 风控页在不同接口上可能是 202 JSON、202 HTML 或 403 HTML（/multimedia/log 常见）。
+  // 这些页面通常带【9010】操作异常、ucode 表单、processVerifyPng 等特征，不能只匹配“请输入验证码”。
+  const phraseHit = /invalid_verify|请输入验证码|请输入图片中的验证码|操作异常|检测到异常|访问过于频繁|滑块验证|拖动滑块|请完成安全验证|人机验证|人脸核验|二次验证/.test(body);
+  const formHit = /antispiderShowVerify|processVerifyPng|processVerify\.ac|name=["']ucode["']|id=["']ucode["']|id=["']ccc["']/.test(body);
+  const htmlVerifyHit = isHtml && (phraseHit || formHit);
   const jsonHit = !!info && /verify|captcha|slider|risk|验证|人脸|滑块/i.test(errorText);
-  const isVerify = jsonHit || (urlHit && bodyHit) || ((status === 202 || status === 403) && bodyHit);
+  const isVerify = jsonHit || (urlHit && (phraseHit || formHit || isHtml)) || ((status === 202 || status === 403) && htmlVerifyHit);
   if (!isVerify) return null;
   let base = 'https://mooc1-api.chaoxing.com';
   try { base = new URL(currentUrl).origin; } catch { /* default */ }
+  // 优先用响应里给出的验证页；否则使用当前站点绝对地址，避免把 /multimedia/log 自身当成验证页。
   const verifyUrl = String(info?.verify_path || info?.redirect_url || info?.url || (urlHit ? currentUrl : `${base}/antispiderShowVerify.ac?app=1`));
   const unlockUrl = String(info?.unlock_form_path || `${base}/json/processVerify.ac`);
   const imageUrl = String(info?.verify_png_path || `${base}/processVerifyPng.ac`);

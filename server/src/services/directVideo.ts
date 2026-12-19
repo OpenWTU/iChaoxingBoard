@@ -1,4 +1,4 @@
-import type { ChaoxingClient } from '../chaoxing/client.ts';
+import { VerificationRequiredError, type ChaoxingClient } from '../chaoxing/client.ts';
 import type { ChapterJob } from '../chaoxing/parsers.ts';
 import type { CourseRow } from '../types.ts';
 import { buildVideoEnc, isVideoPassed, normalizePlayTime, normalizeVideoDuration } from './videoProgress.ts';
@@ -200,26 +200,28 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
   const reportPassed = async (seconds: number, isdrag: string | number = '3'): Promise<boolean> => {
     let result = await report(seconds, isdrag);
     if (result.passed) return true;
-    if (result.status === 403) {
-      if (forbiddenRetries >= maxForbidden) {
-        fatalForbidden = true;
-        log(`视频上报 403（已重试 ${forbiddenRetries} 次）：${result.message}`);
-        return false;
-      }
+    // 403 时在当前这一轮内完成重试（换 rt + 刷新 status/dtoken），重试次数用尽立即判定
+    // direct 不可用并交给页面兜底，不再等下一条上报间隔继续空转。
+    while (result.status === 403 && forbiddenRetries < maxForbidden) {
       forbiddenRetries++;
       // 先尝试另一个 rt；再刷新 status 获取新的 dtoken/duration/playTime（fanya 的 403 恢复）。
       if (rts.length > 1) rtIndex++;
-      await sleep(2000 + Math.floor(Math.random() * 2000));
+      await sleep(1200 + Math.floor(Math.random() * 1200));
       try {
         const fresh = await fetchVideoStatus(client, job);
         duration = fresh.duration;
         dtoken = fresh.dtoken;
       } catch (error) {
+        if (error instanceof VerificationRequiredError) throw error;
         log(`视频状态刷新失败：${(error as Error).message}`);
       }
       result = await report(seconds);
       if (result.passed) return true;
-      log(`视频上报 403 重试仍未通过：${result.message}`);
+      if (result.status === 403) log(`视频上报 403 重试仍未通过：${result.message}`);
+    }
+    if (result.status === 403) {
+      fatalForbidden = true;
+      log(`视频上报 403（已重试 ${forbiddenRetries} 次）：${result.message}`);
       return false;
     }
     if (result.status !== 200) {

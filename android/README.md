@@ -126,7 +126,8 @@ android/app/build/outputs/apk/release/app-release.apk
 - 账号退出/登录失效/用户名变化时，NodeService 会取消当前隐藏播放并清理 WebView `CookieManager`。账号状态轮询采用连续 3 次未绑定确认，避免瞬时校验失败误清 Cookie。
 - 隐藏 WebView 成功加载学习通页面后会把有效会话 Cookie 回传 Node 保险库；Android 壳在视频播放期间跳过自动同步，避免 Node 侧旧 Cookie 校验失败误标登录失效导致播放中断/弹回登录页。
 
-- 视频中途弹题：注入脚本识别 `.ans-videoquiz`/`#videoquiz-submit`/`#videoquiz-continue`，原生通过 `/api/android/video/requests/:id/quiz` 请求 Node AI 答案后回填；无答案、反爬页或人脸核验会以 `manual` 结果转人工，不盲选。
+- 视频中途弹题：注入脚本识别 `.ans-videoquiz`/`#videoquiz-submit`/`#videoquiz-continue`，原生通过 `/api/android/video/requests/:id/quiz` 请求 Node AI 答案后回填；无答案时以 `manual` 结果转人工，不盲选。反爬/验证码/滑块/人脸核验不再转人工，而是回传验证地址给 Node，走统一验证弹窗并自动续跑。
+- 验证页识别：隐藏 WebView 的页面 URL 命中 `antispiderShowVerify`/`processVerify`/`verifyCode`/`captcha` 时，原生侧直接回传验证结果；页面内的验证提示由注入脚本以 `verification` 事件上报。加载失败/HTTP 错误/播放器未启动会在任务日志里记录诊断信息。
 - 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 2）。
 - 环境伪装：隐藏播放 WebView 与安全验证 WebView 使用桌面 Chrome UA，并注入 `study-browser-fingerprint.js`，统一 navigator/screen/WebGL/时区等页面指纹；验证页由应用内新 WebView 打开并注入当前 Cookie。
 - 验证页跳转保护：主 WebView 拦截所有 Chaoxing 验证地址，不让它直接打开验证页（主 WebView 没有 Node Cookie，会 404），而是转交带 Cookie 的原生验证 WebView；前端 `window.open` 也会带上 `study_verification_id` 供原生侧识别。
