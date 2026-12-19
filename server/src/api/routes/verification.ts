@@ -1,0 +1,33 @@
+import { Router } from 'express';
+import { route } from '../shared.ts';
+import {
+  cancelVerification,
+  getPendingVerification,
+  getVerificationCaptcha,
+  submitVerificationCode,
+} from '../../services/verification.ts';
+import { kickAutomationWorker } from '../../services/automation.ts';
+
+/** 验证码弹窗 API：前端轮询 pending，取验证码图片，提交后后端验证并自动续跑任务。 */
+export const verificationRouter = Router();
+const router = verificationRouter;
+
+router.get('/verification/pending', (_req, res) => {
+  res.json({ verification: getPendingVerification() });
+});
+
+router.get('/verification/:id/captcha', route(async (req, res) => {
+  const image = await getVerificationCaptcha(String(req.params.id));
+  if (!image) return res.status(404).json({ error: '验证码图片获取失败或验证会话已失效' });
+  res.json({ image });
+}));
+
+router.post('/verification/:id/submit', route(async (req, res) => {
+  const result = await submitVerificationCode(String(req.params.id), String(req.body?.code || ''));
+  if (result.ok && result.requeuedJobId) kickAutomationWorker();
+  res.json(result);
+}));
+
+router.post('/verification/:id/cancel', (req, res) => {
+  res.json(cancelVerification(String(req.params.id)));
+});

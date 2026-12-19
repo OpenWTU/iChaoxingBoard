@@ -220,6 +220,22 @@ export function initializeDatabase(db: any): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS verification_sessions (
+      id TEXT PRIMARY KEY,
+      job_id INTEGER,
+      task_id TEXT,
+      verify_url TEXT NOT NULL,
+      unlock_url TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      message TEXT DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_verification_status ON verification_sessions(status, created_at);
+
     CREATE TABLE IF NOT EXISTS video_checkpoints (
       task_id TEXT NOT NULL,
       object_id TEXT NOT NULL,

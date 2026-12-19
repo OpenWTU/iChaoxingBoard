@@ -260,6 +260,7 @@ cd android && ./gradlew :app:assembleRelease
 | `running` | 执行中 |
 | `completed` | 自动化流程完成；章节任务必须经过学习通回查确认 |
 | `awaiting_submit` | 答案已保存为草稿，等待你手动提交 |
+| `waiting_verification` | 学习通要求验证码/安全验证，等待弹窗提交；验证通过后自动继续 |
 | `manual_required` | 需要人工处理（验证码、反爬、弹题无答案、讨论、空章节未确认等） |
 | `failed` | 执行失败，可重新处理 |
 | `cancelled` | 已取消 |
@@ -365,6 +366,7 @@ cd android && ./gradlew :app:assembleRelease
 5. 在任务页打开某个任务，点击对应的自动化按钮；或到自动化页“自动处理全部章节”；
 6. 在自动化页查看队列、日志和状态；
 7. 遇到 `awaiting_submit`：到学习通核对后手动提交；作业可先“检查答案”再提交；
+8. 遇到 `waiting_verification`：在页面弹窗输入学习通验证码并提交，任务会自动重新入队继续执行；
 8. 遇到 `manual_required`：按提示去学习通处理验证码、弹题、讨论、签到等；
 9. 章节任务完成后，以学习通章节回查为准，不以本地日志或 HTTP 200 为准。
 
@@ -392,6 +394,20 @@ cd android && ./gradlew :app:assembleRelease
 - 所有任务点执行后重新读取章节完成状态；只有平台确认章节完成才清理断点记录；
 - 上次成功的任务点会断点跳过；如果记录显示全部成功但章节仍未完成，会全部重跑，避免“假完成”；
 - 章节任务成功后会把对应本地任务标记完成并重排日程（如果开启自动排程）。
+
+### 8.2.1 验证码/风控弹窗与自动续跑
+
+学习通返回 HTTP 202 且包含 `invalid_verify`（例如“请输入验证码”）时，不会把账号标记为登录失效，也不会让任务直接失败：
+
+1. 当前自动化任务进入 `waiting_verification` 状态；
+2. 页面全局弹出“学习通需要验证码”窗口，显示学习通返回的验证码图片；
+3. 输入图片中的 4 位字母/数字并提交；
+4. 后端使用当前账号 Cookie 把验证码提交给学习通，并重新探测会话；
+5. 验证通过后，任务自动回到 `queued` 并继续执行；无需重新加入队列；
+6. 验证码错误会留在弹窗中并刷新图片；10 分钟未完成会超时转为 `manual_required`；
+7. 手动同步遇到验证码时也会弹窗，验证通过后自动重新触发同步。
+
+验证码图片由本地 Node 后端代取，弹窗只接收图片 data URL，不接触 Cookie。
 
 ### 8.3 章节测验、独立作业与考试
 
@@ -657,6 +673,10 @@ filesDir/node-data/
 | POST | `/api/automation/enqueue` | `{ taskId }` 加入单任务；`{ allChapters: true, courseId? }` 批量加入章节；`{ taskId, action: "check" }` 检查作业草稿 |
 | POST | `/api/automation/homework/:taskId/submit` | 直接提交已保存的作业草稿 |
 | POST | `/api/automation/jobs/:id/cancel` | 取消排队或执行中的任务 |
+| GET | `/api/verification/pending` | 获取当前等待验证码的会话（含任务标题） |
+| GET | `/api/verification/:id/captcha` | 获取验证码图片 data URL |
+| POST | `/api/verification/:id/submit` | 提交验证码，body：`{ code }`；成功后任务自动继续 |
+| POST | `/api/verification/:id/cancel` | 取消验证码验证 |
 
 ### 14.5 通知与设置
 
@@ -748,6 +768,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 | Node 版本报错 | 版本低于 22.16 | 升级 Node；Android 使用 APK 内嵌运行时 |
 | 登录后没有任务 | 同步未完成或 Cookie 失效 | 看设置 → 账号与同步；点击“立即同步”；重新登录 |
 | 自动答题全部转人工 | AI 未启用、Key/接口错误、模型不支持图片、题型不支持 | 检查设置 → AI 答题；查看自动化日志和 AI 记录 |
+| 自动化提示“等待验证码”或 HTTP 202 | 学习通风控/验证码拦截（`invalid_verify`），不是登录失效 | 在页面弹窗输入验证码并提交，任务会自动继续；账号绑定不会被清除 |
 | 测验/作业显示“待手动提交” | 默认安全模式只保存草稿 | 到学习通核对后手动提交；作业可在自动化页点击“提交” |
 | 视频一直失败 | 浏览器缺失、页面反爬、互动题无答案、平台未确认通过 | 查看日志；安装 Edge/Chrome；按提示人工处理；检查 `STUDY_VIDEO_MODE` |
 | 视频结束后未通过 | 只播完但平台未返回 `isPassed` | 不要强制单包；检查网络/登录/任务点；查看日志 |

@@ -35,10 +35,17 @@ export function run(sql: string, ...params: any[]): { changes: number; lastInser
  */
 export function resolveStaleAutomationJobs(taskId: string, keepJobId?: number, reason = '已由后续成功任务解决'): number {
   const now = new Date().toISOString();
+  // 归档等待验证的旧任务时，同时取消对应的验证码弹窗，避免前端继续显示过期验证。
+  const keepClause = keepJobId !== undefined ? ' AND job_id <> ?' : '';
+  const cancelParams: any[] = [reason, now, taskId];
+  if (keepJobId !== undefined) cancelParams.push(keepJobId);
+  run(`UPDATE verification_sessions SET status = 'cancelled', message = ?, updated_at = ?
+    WHERE status = 'pending' AND job_id IN (SELECT id FROM automation_jobs WHERE task_id = ? AND status = 'waiting_verification'${keepClause})`,
+    ...cancelParams);
   const params: any[] = [reason, now, taskId];
   let sql = `UPDATE automation_jobs
     SET status = 'superseded', message = ?, finished_at = COALESCE(finished_at, ?)
-    WHERE task_id = ? AND status IN ('manual_required', 'failed', 'awaiting_submit', 'cancelled')`;
+    WHERE task_id = ? AND status IN ('manual_required', 'failed', 'awaiting_submit', 'cancelled', 'waiting_verification')`;
   if (keepJobId !== undefined) {
     sql += ' AND id <> ?';
     params.push(keepJobId);

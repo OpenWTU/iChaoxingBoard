@@ -201,7 +201,7 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
 function statusText(status: string): string {
   const map: Record<string, string> = {
     queued: '排队中', running: '执行中', completed: '已完成', failed: '失败', manual_required: '需要人工处理',
-    awaiting_submit: '待手动提交', cancelled: '已取消', superseded: '已解决',
+    awaiting_submit: '待手动提交', waiting_verification: '等待验证码', cancelled: '已取消', superseded: '已解决',
   };
   return map[status] || status;
 }

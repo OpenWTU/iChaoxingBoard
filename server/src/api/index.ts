@@ -14,6 +14,7 @@ import { automationRouter } from './routes/automation.ts';
 import { androidRouter } from './routes/android.ts';
 import { notificationsRouter } from './routes/notifications.ts';
 import { settingsRouter } from './routes/settings.ts';
+import { verificationRouter } from './routes/verification.ts';
 
 /**
  * API 装配入口：每个领域只负责自己的路由文件。
@@ -35,3 +36,4 @@ api.use(automationRouter);
 api.use(androidRouter);
 api.use(notificationsRouter);
 api.use(settingsRouter);
+api.use(verificationRouter);

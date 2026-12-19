@@ -1,7 +1,7 @@
 import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
 import { getChaoxingClient } from './session.ts';
-import { AuthError, ChaoxingClient } from '../chaoxing/client.ts';
+import { AuthError, ChaoxingClient, VerificationRequiredError } from '../chaoxing/client.ts';
 import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
 import { classifyQuestionType, cleanText, parseDeadline } from '../chaoxing/parsers.ts';
 import { decodeFontText } from '../chaoxing/fontDecoder.ts';
@@ -26,6 +26,7 @@ import { hasInteractiveVideoMetadata } from './videoPageRuntime.ts';
 import { getAutomationConcurrency, getVideoConcurrency, mapVideoLimit } from './videoScheduler.ts';
 import { cancelAndroidVideosForJob, isAndroidShell, playVideoOnAndroid, type AndroidVideoResult } from './androidVideo.ts';
 import { processExam } from './exam.ts';
+import { createVerificationSession } from './verification.ts';
 export { askAi, reviewDraftWithPro };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -123,7 +124,7 @@ async function processVideo(client: ChaoxingClient, course: CourseRow, job: Chap
       appendLog(jobId, `直接协议未通过：${direct.message}`);
       if (mode === 'direct') throw new Error(direct.message);
     } catch (error) {
-      if (error instanceof AuthError) throw error;
+      if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
       if (mode === 'direct') throw error;
       directError = (error as Error).message;
       appendLog(jobId, `直接协议失败，切换兜底：${directError}`);
@@ -385,7 +386,7 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
     }
     appendLog(jobId, '章节测验已提交');
   } catch (error) {
-    if (error instanceof ManualRequired || error instanceof AwaitingSubmit) throw error;
+    if (error instanceof ManualRequired || error instanceof AwaitingSubmit || error instanceof VerificationRequiredError) throw error;
     throw new ManualRequired(`章节测验处理失败：${(error as Error).message}`);
   }
 }
@@ -788,6 +789,7 @@ export async function submitHomeworkDirect(taskId: string): Promise<{ jobId: num
     if (getSettingBool('autoPlanEnabled', true)) { try { buildAutoPlan({ trigger: '作业提交后重排' }); } catch { /* ignore */ } }
     return { jobId, message: '作业已提交' };
   } catch (error) {
+    if (error instanceof VerificationRequiredError) throw error;
     const manual = error instanceof ManualRequired;
     const message = (error as Error).message.slice(0, 300);
     run('UPDATE automation_jobs SET status = ?, message = ?, finished_at = ? WHERE id = ?', manual ? 'manual_required' : 'failed', message, nowIso(), jobId);
@@ -910,7 +912,7 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
       result = { key, label, outcome: 'done' };
       savePointState(task.id, result);
     } catch (error) {
-      if (error instanceof AuthError) throw error;
+      if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
       if (error instanceof ManualRequired) {
         result = { key, label, outcome: 'manual', message: error.message };
         appendLog(job.id, `转人工：${label} — ${error.message}`);
@@ -1009,6 +1011,14 @@ async function processQueuedJob(job: AutomationJob): Promise<void> {
     } catch (error) {
       const stateNow = get<{ status: string }>('SELECT status FROM automation_jobs WHERE id = ?', job.id);
       if (stateNow?.status === 'cancelled') { appendLog(job.id, '任务已取消，后台播放结果已忽略'); return; }
+      if (error instanceof VerificationRequiredError) {
+        // 风控验证不是失败：保留任务为等待验证，前端弹窗输入验证码后自动重新入队。
+        createVerificationSession(job.id, job.task_id, error);
+        run("UPDATE automation_jobs SET status = 'waiting_verification', message = ?, finished_at = NULL WHERE id = ?", '等待验证码验证：请在弹窗中完成验证', job.id);
+        appendLog(job.id, `等待验证码验证：${error.message}`);
+        notifyInApp('warning', '需要完成验证码验证', `${job.title}：请在弹窗中输入学习通验证码，提交后任务会自动继续`, job.task_id, 'automation');
+        return;
+      }
       const awaiting = error instanceof AwaitingSubmit;
       const manual = error instanceof ManualRequired;
       const status = awaiting ? 'awaiting_submit' : manual ? 'manual_required' : 'failed';

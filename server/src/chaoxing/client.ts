@@ -83,6 +83,38 @@ export class AuthError extends ChaoxingError {
   constructor(message: string) { super(message, { code: 'auth_required' }); this.name = 'AuthError'; }
 }
 
+/** 学习通返回 202 invalid_verify 或验证页时抛出；由验证会话服务接管，不当作登录失效。 */
+export class VerificationRequiredError extends ChaoxingError {
+  verifyUrl: string;
+  unlockUrl: string;
+  imageUrl: string;
+  constructor(message: string, opts: { verifyUrl: string; unlockUrl?: string; imageUrl?: string; status?: number }) {
+    super(message, { status: opts.status, code: 'verification_required' });
+    this.name = 'VerificationRequiredError';
+    this.verifyUrl = opts.verifyUrl;
+    this.unlockUrl = opts.unlockUrl || '';
+    this.imageUrl = opts.imageUrl || '';
+  }
+}
+
+/** 从 202 JSON 或验证页 HTML 中解析验证码会话信息；不是验证响应时返回 null。 */
+export function parseVerificationError(status: number, text: string, currentUrl: string): VerificationRequiredError | null {
+  const body = String(text || '');
+  let info: any = null;
+  if (body.trim().startsWith('{')) { try { info = JSON.parse(body); } catch { /* ignore */ } }
+  const isVerify = info?.error === 'invalid_verify' || /invalid_verify/.test(body) ||
+    /antispiderShowVerify|processVerify/.test(currentUrl) ||
+    (status === 202 && /请输入验证码|操作异常/.test(body));
+  if (!isVerify) return null;
+  let base = 'https://mooc1-api.chaoxing.com';
+  try { base = new URL(currentUrl).origin; } catch { /* default */ }
+  const verifyUrl = String(info?.verify_path || (currentUrl.includes('antispiderShowVerify') ? currentUrl : `${base}/antispiderShowVerify.ac?app=1`));
+  const unlockUrl = String(info?.unlock_form_path || `${base}/json/processVerify.ac`);
+  const imageUrl = String(info?.verify_png_path || `${base}/processVerifyPng.ac`);
+  const message = String(info?.error_description || '学习通要求验证码/安全验证，请在弹窗中完成验证');
+  return new VerificationRequiredError(message, { verifyUrl, unlockUrl, imageUrl, status });
+}
+
 export interface RequestOptions {
   method?: string;
   headers?: Record<string, string>;
@@ -93,6 +125,8 @@ export interface RequestOptions {
   mobile?: boolean;
   /** true 强制允许重试；false 禁止重试；缺省仅 GET/HEAD 重试。 */
   retry?: boolean;
+  /** 内部使用：允许返回验证码页面/响应而不抛出 VerificationRequiredError。 */
+  allowVerification?: boolean;
 }
 
 export interface ChaoxingResponse {
@@ -135,7 +169,7 @@ export class ChaoxingClient {
         return await this.requestOnce(url, opts);
       } catch (error) {
         lastError = error;
-        if (error instanceof AuthError) throw error;
+        if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
         const status = error instanceof ChaoxingError ? error.status : undefined;
         if (attempt >= maxAttempts || (status && status < 500 && status !== 429)) throw error;
         if (status === 429) this.minIntervalMs = Math.min(2000, Math.max(600, Math.round(this.minIntervalMs * 1.5)));
@@ -200,6 +234,10 @@ export class ChaoxingClient {
       if (res.status >= 500) throw new ChaoxingError(`学习通服务异常（HTTP ${res.status}）`, { status: res.status });
       const text = await res.text();
       if (this.minIntervalMs > 320) this.minIntervalMs = Math.max(320, this.minIntervalMs - 20);
+      if (!opts.allowVerification) {
+        const verification = parseVerificationError(res.status, text, currentUrl);
+        if (verification) throw verification;
+      }
       return { status: res.status, finalUrl: currentUrl, text, headers: res.headers };
     }
     throw new ChaoxingError('重定向次数过多');
@@ -477,7 +515,7 @@ export class ChaoxingClient {
   }
 
   /** 下载题目图片等二进制资源，沿用当前登录 Cookie，返回 data URL 可直接交给多模态模型。 */
-  async fetchBinary(url: string): Promise<{ buffer: Buffer; contentType: string }> {
+  async fetchBinary(url: string, referer = 'https://mooc1.chaoxing.com/'): Promise<{ buffer: Buffer; contentType: string }> {
     let currentUrl = url;
     for (let redirect = 0; redirect <= 4; redirect++) {
       const wait = this.lastRequestAt + this.minIntervalMs - Date.now();
@@ -486,7 +524,7 @@ export class ChaoxingClient {
       const headers: Record<string, string> = {
         'User-Agent': UA_DESKTOP,
         Accept: 'image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8',
-        Referer: 'https://mooc1.chaoxing.com/',
+        Referer: referer,
       };
       const cookie = this.jar.header();
       if (cookie) headers.Cookie = cookie;

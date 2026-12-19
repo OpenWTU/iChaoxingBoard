@@ -9,6 +9,7 @@ import CoursesPage from './pages/CoursesPage';
 import CourseDetailPage from './pages/CourseDetailPage';
 import AutomationPage from './pages/AutomationPage';
 import SettingsPage from './pages/SettingsPage';
+import VerificationModal from './components/VerificationModal';
 import { AppContext, type ToastKind } from './context';
 import { AUTH_REQUIRED_EVENT, get, post } from './api';
 
@@ -91,7 +92,9 @@ export default function App() {
         if (!status.inFlight && status.latest) {
           if (status.latest.status === 'failed') {
             const message = String(status.latest.error || '请稍后再试');
-            if (/登录已失效|登录已过期|重新登录|重新扫码|Cookie 已过期|尚未绑定/.test(message)) {
+            if (/验证码|安全验证|invalid_verify/.test(message)) {
+              toast('学习通要求验证码，请在弹窗中完成验证', 'info');
+            } else if (/登录已失效|登录已过期|重新登录|重新扫码|Cookie 已过期|尚未绑定/.test(message)) {
               setAccount({ bound: false, username: '' });
               toast('学习通登录已过期，请重新扫码或登录', 'error');
             } else toast(`同步失败：${message}`, 'error');
@@ -163,6 +166,7 @@ export default function App() {
         </Route>
       </Routes>
       <ToastStack toasts={toasts} dismiss={(id) => setToasts((l) => l.filter((t) => t.id !== id))} />
+      <VerificationModal />
     </AppContext.Provider>
   );
 }

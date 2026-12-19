@@ -15,6 +15,7 @@ const STATUS_META: Record<string, { label: string; color: string; icon: typeof C
   running: { label: '执行中', color: 'var(--blue)', icon: LoaderCircle },
   completed: { label: '已完成', color: 'var(--green)', icon: CircleCheck },
   awaiting_submit: { label: '待手动提交', color: 'var(--blue)', icon: CircleCheck },
+  waiting_verification: { label: '等待验证码', color: 'var(--orange)', icon: TriangleAlert },
   manual_required: { label: '需要人工', color: 'var(--orange)', icon: TriangleAlert },
   failed: { label: '失败', color: 'var(--orange)', icon: CircleX },
   cancelled: { label: '已取消', color: 'var(--muted)', icon: CircleX },
@@ -47,7 +48,7 @@ export default function AutomationPage() {
     return counts;
   }, [jobs]);
 
-  const active = jobs.filter((j) => ['running', 'queued', 'failed', 'manual_required', 'awaiting_submit'].includes(j.status));
+  const active = jobs.filter((j) => ['running', 'queued', 'failed', 'manual_required', 'awaiting_submit', 'waiting_verification'].includes(j.status));
   const finished = jobs.filter((j) => j.status === 'completed').slice(0, 35);
 
   const enqueueAll = async () => {

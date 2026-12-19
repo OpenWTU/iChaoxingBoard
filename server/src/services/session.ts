@@ -73,7 +73,8 @@ export async function getChaoxingClient(): Promise<ChaoxingClient> {
     try {
       valid = await client.validateSession();
     } catch (error) {
-      // 瞬时网络/限流/服务异常不能当成 Cookie 失效，否则扫码登录会被误踢回登录页。
+      // 学习通风控/验证码不是登录失效：保留原始 VerificationRequiredError，由自动化队列弹出验证码窗口并续跑。
+      // 瞬时网络/限流/服务异常也不能当成 Cookie 失效，否则扫码登录会被误踢回登录页。
       throw error;
     }
     if (valid) { clearAuthExpired(); return client; }

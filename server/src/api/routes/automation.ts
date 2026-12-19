@@ -11,7 +11,7 @@ const router = automationRouter;
 router.get('/automation/jobs', (_req, res) => {
   const jobs = all<any>(`SELECT j.*, t.course_name, t.kind AS task_kind, t.url AS task_url
     FROM automation_jobs j LEFT JOIN tasks t ON t.id = j.task_id
-    WHERE j.status IN ('running','queued','failed','manual_required','awaiting_submit')
+    WHERE j.status IN ('running','queued','failed','manual_required','awaiting_submit','waiting_verification')
        OR j.id IN (SELECT id FROM automation_jobs ORDER BY id DESC LIMIT 100)
     ORDER BY j.id DESC`);
   res.json({ jobs });

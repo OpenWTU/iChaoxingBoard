@@ -6,6 +6,8 @@ import type { RawChaoxingTask, TaskRow, CourseRow } from '../types.ts';
 import { setSetting, getSetting } from '../db.ts';
 import { buildAutoPlan } from './planner.ts';
 import { notifyInApp } from './notifier.ts';
+import { VerificationRequiredError } from '../chaoxing/client.ts';
+import { createVerificationSession } from './verification.ts';
 
 const COURSE_COLORS = ['#1B4DFF', '#E4572E', '#14806A', '#7A4AE2', '#C78700', '#B33B72', '#296F9A', '#4C7A34'];
 
@@ -333,6 +335,10 @@ async function doSync(mode: string): Promise<SyncSummary> {
     }
     return summary;
   } catch (error) {
+    if (error instanceof VerificationRequiredError) {
+      // 同步遇到风控验证：弹窗让用户输入验证码；验证成功后前端会重新触发同步。
+      createVerificationSession(null, null, error);
+    }
     summary.finishedAt = nowIso();
     summary.error = (error as Error).message;
     run('UPDATE sync_runs SET status = ?, finished_at = ?, error = ?, stats = ? WHERE id = ?',
