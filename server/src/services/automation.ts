@@ -37,7 +37,7 @@ export interface AutomationJob {
 }
 
 let workerTimer: NodeJS.Timeout | null = null;
-let working = false;
+let activeWorkers = 0;
 const jobAborts = new Map<number, AbortController>();
 
 /** 取消正在执行的 automation job 的 AbortSignal（Android 另外会取消请求队列）。 */
@@ -208,9 +208,99 @@ async function processBook(client: ChaoxingClient, course: CourseRow, job: Chapt
   if (res.status >= 400) throw new ManualRequired(`电子书任务提交失败（HTTP ${res.status}）：${text.slice(0, 120)}`);
 }
 
-/** 讨论/BBS 任务默认不自动发帖，避免错过教师确认或重复提交。 */
-async function processDiscussion(client: ChaoxingClient, course: CourseRow, job: ChapterJob): Promise<void> {
-  throw new ManualRequired(`讨论/BBS 任务需要人工处理（${job.name || '讨论'}），默认不自动发帖或回复`);
+/** 根据讨论题目生成一条简短、贴合题意的回复（C 语言常见讨论题模板 + 通用兜底）。 */
+function discussionReplyContent(job: ChapterJob): string {
+  const title = cleanText(String(job.name || '')).replace(/[？?。!！\s]+$/g, '');
+  const detail = cleanText(String((job.raw as any)?.property?.detail || ''));
+  const matchText = `${title} ${detail}`;
+  if (/if\s*-?\s*else/i.test(matchText) && /两个\s*if|2\s*个\s*if/i.test(matchText)) {
+    return 'if-else 是二选一的分支结构：条件成立执行 if 分支，否则执行 else 分支，两个分支互斥；而连续写两个 if 时，每个 if 都会各自独立判断一次：条件都成立时两个分支都会执行，都不成立时都不执行。以题中代码为例，i 先经 if-else 变为 6，后面的两个独立 if 条件都不成立，所以 i 最终仍为 6。';
+  }
+  if (/数组/.test(title) && /指针/.test(title)) {
+    return '数组名表示一段连续存储空间的首地址，数组元素可以通过下标访问；指针是保存地址的变量，通过解引用访问目标内存。数组名在多数表达式中会退化为指向首元素的指针，但数组本身不是指针，sizeof 数组得到整个数组的字节数，而 sizeof 指针得到指针大小。';
+  }
+  if (/return|返回值/.test(title)) {
+    return '函数通过 return 把结果返回给调用者，return 语句执行后函数立即结束；没有返回值的函数用 void 声明。返回值的类型应与函数声明的返回类型一致，主函数 main 通常返回 0 表示程序正常结束。';
+  }
+  if (/循环|while|for/.test(title)) {
+    return '循环语句要保证循环条件最终能变为假，否则会形成死循环；while 先判断条件再执行循环体，do-while 至少执行一次循环体，for 把初始化、条件判断和迭代放在一起，适合次数明确的循环。';
+  }
+  if (/函数|参数/.test(title)) {
+    return '函数把一段可复用的逻辑封装起来，通过参数接收数据、通过返回值返回结果。C 语言中实参与形参按值传递，形参是实参的副本；如果需要在函数内修改调用方的变量，应传入变量的地址（指针）。';
+  }
+  const topic = title ? `“${title}”` : '这个问题';
+  return `关于${topic}，我的理解是：${detail ? '结合题目给出的代码和条件，' : ''}应按照程序实际执行流程逐步分析，注意条件是否成立、分支是否执行以及变量在每一步后的取值变化，最终结论以程序的运行结果为准。`;
+}
+
+/**
+ * 讨论/主题讨论任务（insertbbs）：打开主题讨论页并回复一次，回复后学习通把该任务点标记完成。
+ * 页面流程参考学习通模块：bbscircle/chapter 跳 groupweb 主题，POST addReplys 提交回复。
+ */
+async function processDiscussion(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>, jobId?: number): Promise<void> {
+  const topicId = String(job.mid || (job.raw as any)?.property?.mid || '').trim();
+  if (!topicId) throw new ManualRequired('讨论任务缺少主题 ID');
+  const knowledgeId = job.otherinfo?.match(/nodeId_(.*?)-/)?.[1] || String(defaults.knowledgeid || '');
+  const query = new URLSearchParams({
+    mtopicid: topicId, jobid: job.jobid || '', isPortal: 'false', knowledgeid: knowledgeId,
+    ut: 's', clazzId: course.class_id, courseid: course.source_id,
+    isJob: job.job === false ? 'false' : 'true',
+  });
+  if (job.enc) query.set('enc', job.enc);
+  const chapterUrl = `https://mooc1.chaoxing.com/mooc-ans/bbscircle/chapter?${query.toString()}`;
+  const studyReferer = `https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy?chapterId=${knowledgeId}&courseId=${course.source_id}&clazzid=${course.class_id}&cpi=${course.cpi || ''}`;
+  const finishedRe = /id=["']isFinished["'][^>]*value=["']true["']/i;
+  const first = await client.request(chapterUrl, { headers: { Referer: studyReferer } });
+  if (finishedRe.test(first.text)) {
+    if (jobId) appendLog(jobId, '讨论题此前已完成');
+    return;
+  }
+  const dataMatch = first.text.match(/id=["']topicMainDiv["'][^>]*\sdata=["']([^"']+)["']/i);
+  if (!dataMatch) throw new ManualRequired('未解析到讨论主题地址（主题讨论入口异常）');
+  const topicUrl = dataMatch[1].replace(/&amp;/g, '&');
+  let topicUuid = '';
+  let bbsid = '';
+  try {
+    const m = new URL(topicUrl).pathname.match(/\/bbs\/([^/]+)\/([^/]+)\/replysList/i);
+    if (m) { bbsid = m[1]; topicUuid = m[2]; }
+  } catch { /* 下面统一报错 */ }
+  if (!bbsid || !topicUuid) throw new ManualRequired('讨论主题链接无法识别');
+
+  const topicRes = await client.request(topicUrl, { headers: { Referer: chapterUrl }, cache: 'bypass' });
+  const urlToken = topicRes.text.match(/urlToken\s*:\s*['"]([a-f0-9]+)['"]/i)?.[1] || '';
+  if (!urlToken) throw new ManualRequired('讨论页缺少 urlToken，可能登录态已变化');
+  const content = discussionReplyContent(job);
+  // 与页面 $.post 完全一致：topic_content 由前端 encodeURIComponent 后放进表单。
+  const form = new URLSearchParams({
+    courseId: course.source_id, classId: course.class_id, replyId: '-1',
+    topic_content: encodeURIComponent(content), urlToken, bbsid,
+  });
+  const postUrl = `https://groupweb.chaoxing.com/pc/invitation/${encodeURIComponent(topicUuid)}/addReplys`;
+  const postRes = await client.request(postUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: 'https://groupweb.chaoxing.com',
+      Referer: topicUrl,
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: form.toString(),
+  });
+  let data: any = null;
+  try { data = JSON.parse(postRes.text); } catch { /* 非 JSON */ }
+  if (postRes.status >= 400 || data?.status === false || data?.status === 0) {
+    throw new ManualRequired(`讨论回复提交失败：${cleanText(String(data?.msg || postRes.text || '空响应')).slice(0, 100)}`);
+  }
+  if (jobId) appendLog(jobId, '讨论题回复已提交，正在确认学习通完成状态');
+  // 回复后学习通一般立即把任务点标为完成；短暂回查 isFinished，未即时更新则交给章节最终完成校验。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const check = await client.request(chapterUrl, { headers: { Referer: studyReferer }, cache: 'bypass' });
+      if (finishedRe.test(check.text)) { if (jobId) appendLog(jobId, '讨论题已被学习通确认完成'); return; }
+    } catch (error) {
+      if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
+    }
+    await sleep(900);
+  }
 }
 
 async function processRead(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>): Promise<void> {
@@ -232,24 +322,53 @@ async function processLive(client: ChaoxingClient, course: CourseRow, job: Chapt
   if (res.text.trim() !== '@success') throw new ManualRequired('直播时长提交未确认，请手动确认直播状态');
 }
 
-export function parseQuizQuestions(html: string): { form: Record<string, string>; questions: ParsedQuestion[]; answers: Record<string, string> } {
+export function parseQuizQuestions(html: string, opts: { allowSubmitted?: boolean } = {}): { form: Record<string, string>; questions: ParsedQuestion[]; answers: Record<string, string>; reviewState: 'open' | 'failed' | 'submitted' } {
   const $ = cheerio.load(html);
   const hasSecretFont = /id=["']cxSecretStyle["']/i.test(html);
   const decode = (value: string) => hasSecretFont ? decodeFontText(html, value).text : value;
   const form = $('form').first();
   if (!form.length) throw new ManualRequired('未找到答题表单');
 
-  // 已提交的测验页会直接展示“我的答案 / 正确答案 / 得分”，此时不再重复提交。
+  // 已提交的测验页会直接展示“我的答案 / 正确答案 / 得分”。未及格时学习通允许重做，
+  // allowSubmitted 模式下继续解析题目并重新作答（对应“未达到及格线，请重做”）。
   const reviewAnswers = form.find('.correctAnswerBx .answerCon, .myAnswerBx .answerCon')
     .filter((_, el) => cleanText($(el).text()).length > 0).length;
-  if (reviewAnswers > 0) {
+  const failedReview = /未达到及格线|未达到通过标准|未通过|请重做/.test(html);
+  const reviewState: 'open' | 'failed' | 'submitted' = reviewAnswers > 0 ? (failedReview ? 'failed' : 'submitted') : 'open';
+  if (reviewAnswers > 0 && !opts.allowSubmitted) {
     throw new ManualRequired('该测验已提交并显示答案，学习通不允许在这里重复提交；请在原页面查看成绩或等待教师开放重做');
   }
+  // 选项显示字母 → 真实提交值（随机选项时 li 里 .num_option 的 data 才是服务端要的值）。
+  const readOptions = (liNodes: any, images?: string[]): { texts: string[]; values: string[] } => {
+    const texts: string[] = [];
+    const values: string[] = [];
+    liNodes.each((__: number, li: any) => {
+      const liNode = $(li);
+      // 注意：学习通 li 的 aria-label 前缀可能是随机化前的原始字母（如显示 A、aria-label="B int选择"），
+      // 不能用 aria-label 作为选项文本，否则 AI 会把原始字母当成显示字母而选错。使用可见文本并去掉显示标签。
+      const rawText = decode(cleanText(liNode.text()));
+      const t = rawText.replace(/^\s*[A-Za-z]\s*[、.．:：)）]?\s+/, '').trim() || rawText;
+      if (images) for (const imageUrl of extractImageUrls($, liNode)) images.push(imageUrl);
+      if (!t) return;
+      const num = liNode.find('.num_option, .num_option_dx').first();
+      let value = String(num.attr('data') || '').trim();
+      if (!value) {
+        const label = cleanText(num.text()).trim();
+        value = /^[A-Za-z]$/.test(label) ? label.toUpperCase() : String.fromCharCode(65 + texts.length);
+      }
+      texts.push(t);
+      values.push(value);
+    });
+    return { texts, values };
+  };
 
   const fields: Record<string, string> = {};
   form.find('input[name]').each((_, el) => {
     const name = $(el).attr('name') || '';
-    if (name && !name.includes('answer')) fields[name] = $(el).attr('value') || '';
+    // 只排除每题答案字段 answer<数字>/answertype<数字>；answerId/answerwqbid 等隐藏字段要保留。
+    if (name && !/^answer\d+$/.test(name) && !/^answertype/.test(name) && name !== 'answerwqbid') {
+      fields[name] = $(el).attr('value') || '';
+    }
   });
   const answers: Record<string, string> = {};
   const questions: ParsedQuestion[] = [];
@@ -294,19 +413,14 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
         const rawName = String(answerInput.attr('name') || answerInput.attr('id') || '');
         const id = String(subNode.attr('data') || rawName.replace(/^answer/, '') || `${node.attr('data') || 'reading'}-${subIndex + 1}`);
         if (!id) return;
-        const options: string[] = [];
-        subNode.find('ul li').each((__, li) => {
-          const liNode = $(li);
-          const text = decode(cleanText(liNode.attr('aria-label') || liNode.text()));
-          if (text) options.push(text);
-          for (const imageUrl of extractImageUrls($, liNode)) sharedImages.push(imageUrl);
-        });
-        options.sort();
+        const readOpts = readOptions(subNode.find('ul li'), sharedImages);
+        const options = readOpts.texts;
+        const optionValues = readOpts.values;
         const title = [sharedStem, subStem].filter(Boolean).join(' ') || `第 ${questions.length + 1} 题（图片题）`;
         const type = detectType(subLabel || title, String(subNode.attr('class') || ''), '');
         const typeCode = typeToCode[type] || '';
         const images = [...new Set(sharedImages)];
-        questions.push({ id, type, title, options, ...(images.length ? { images: images.slice(0, 8) } : {}), parentId: String(node.attr('data') || node.find('input[name*="answer"]').first().attr('name') || 'reading'), subQuestionIndex: subIndex, sharedStem });
+        questions.push({ id, type, title, options, optionValues, ...(images.length ? { images: images.slice(0, 8) } : {}), parentId: String(node.attr('data') || node.find('input[name*="answer"]').first().attr('name') || 'reading'), subQuestionIndex: subIndex, sharedStem });
         if (typeCode) answers[`answertype${id}`] = typeCode;
         if (!(`answer${id}` in answers)) answers[`answer${id}`] = '';
       });
@@ -324,16 +438,11 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
     const title = rawTitle || (images.length ? `第 ${questions.length + 1} 题（图片题）` : '');
     const type = detectType(label || sectionLabel || title, String(node.attr('class') || ''), typeCode);
     if (!typeCode) typeCode = typeToCode[type] || '';
-    const options: string[] = [];
-    node.find('ul li').each((__, li) => {
-      const liNode = $(li);
-      const t = decode(cleanText(liNode.attr('aria-label') || liNode.text()));
-      if (t) options.push(t);
-      for (const imageUrl of extractImageUrls($, liNode)) images.push(imageUrl);
-    });
-    options.sort();
+    const readOpts = readOptions(node.find('ul li'), images);
+    const options = readOpts.texts;
+    const optionValues = readOpts.values;
     if (!id) return;
-    questions.push({ id, type, title, options, ...(images.length ? { images: [...new Set(images)].slice(0, 8) } : {}) });
+    questions.push({ id, type, title, options, optionValues, ...(images.length ? { images: [...new Set(images)].slice(0, 8) } : {}) });
     node.find('input[name*="answer"], textarea[name*="answer"], select[name*="answer"]').each((__, input) => {
       const name = $(input).attr('name') || '';
       if (name.includes(id) && !(name in answers)) answers[name] = $(input).attr('value') || '';
@@ -342,7 +451,24 @@ export function parseQuizQuestions(html: string): { form: Record<string, string>
     if (!(`answer${id}` in answers)) answers[`answer${id}`] = '';
   });
   fields.answerwqbid = questions.map((q) => `${q.id},`).join('');
-  return { form: fields, questions, answers };
+  return { form: fields, questions, answers, reviewState };
+}
+
+function escapeHtmlText(text: string): string {
+  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** AI 返回的是选项数组位置字母（A/B/...）；学习通随机选项时需映射回真实提交值（span data）。 */
+function mapQuizOptionAnswer(question: ParsedQuestion, answer: string): string {
+  const text = String(answer || '').trim();
+  if (!text) return '';
+  if (question.type === 'judgement' || question.type === 'completion' || question.type === 'shortanswer' || question.type === 'unknown') return text;
+  const values = (question as any).optionValues as string[] | undefined;
+  if (!values || !values.length) return text;
+  const letters = text.toUpperCase().match(/[A-Z]/g) || [];
+  const mapped = letters.map((letter) => values[letter.charCodeAt(0) - 65] || '').filter(Boolean);
+  if (!mapped.length) return text;
+  return question.type === 'multiple' ? [...new Set(mapped)].sort().join('') : mapped[0];
 }
 
 async function processQuiz(client: ChaoxingClient, course: CourseRow, job: ChapterJob, defaults: Record<string, any>, jobId: number): Promise<void> {
@@ -352,13 +478,40 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
     knowledgeid: String(defaults.knowledgeid || ''), ktoken: String(defaults.ktoken || ''), cpi: String(defaults.cpi || course.cpi || ''),
     ut: 's', clazzId: course.class_id, type: '', enc: job.enc || '', mooc2: '1', courseid: course.source_id,
   });
-  const pageRes = await client.request(`https://mooc1.chaoxing.com/mooc-ans/api/work?${params.toString()}`, { headers: { Referer: 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy' } });
-  if (/教师未创建完成该测验/.test(pageRes.text)) throw new ManualRequired('教师尚未创建完成该测验');
+  const workUrl = `https://mooc1.chaoxing.com/mooc-ans/api/work?${params.toString()}`;
+  const referer = 'https://mooc1.chaoxing.com/mooc-ans/mycourse/studentstudy';
   const autoSubmit = Boolean(vault.get<AiConfig>('ai', {}).autoSubmit);
-  try {
-    const parsed = parseQuizQuestions(pageRes.text);
+  const pointId = job.otherinfo?.match(/nodeId_(.*?)-/)?.[1] || String(defaults.knowledgeid || '');
+  const parsedCourse: any = { courseId: course.source_id, classId: course.class_id, cpi: course.cpi || '', name: course.name, teacher: course.teacher || '', enc: course.enc || '', coverUrl: course.cover_url || '' };
+  const maxAttempts = autoSubmit ? Math.max(1, Math.min(5, Number(process.env.STUDY_QUIZ_RETRY_ATTEMPTS) || 3)) : 1;
+  let pageRes = await client.request(workUrl, { headers: { Referer: referer }, cache: 'bypass' });
+  if (/教师未创建完成该测验/.test(pageRes.text)) throw new ManualRequired('教师尚未创建完成该测验');
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (attempt > 1) {
+      await sleep(1200);
+      pageRes = await client.request(workUrl + '&_=' + Date.now(), { headers: { Referer: referer }, cache: 'bypass' });
+    }
+    let parsed: ReturnType<typeof parseQuizQuestions>;
+    try {
+      parsed = parseQuizQuestions(pageRes.text, { allowSubmitted: true });
+    } catch (error) {
+      if (error instanceof ManualRequired) throw error;
+      throw new ManualRequired(`测验页面解析失败：${(error as Error).message}`);
+    }
+    if (parsed.reviewState === 'submitted') {
+      // 不是“未达到及格线，请重做”的已提交状态：可能等待批阅/已通过但章节尚未刷新。
+      let passed = false;
+      for (let wait = 0; wait < 3 && !passed; wait++) {
+        if (wait) await sleep(1200);
+        try { passed = Boolean((await client.fetchCoursePoints(parsedCourse, { fresh: true })).find((p: any) => p.id === pointId)?.completed); }
+        catch (error) { if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error; }
+      }
+      if (passed) { appendLog(jobId, '章节测验已通过'); return; }
+      throw new ManualRequired('测验已提交，等待教师批阅或等待学习通确认通过');
+    }
     if (parsed.questions.length === 0) throw new ManualRequired('未解析到题目');
-    appendLog(jobId, `测验含 ${parsed.questions.length} 道题，正在请求 AI 作答`);
+    appendLog(jobId, attempt === 1 ? `测验含 ${parsed.questions.length} 道题，正在请求 AI 作答` : `第 ${attempt} 次重做：测验含 ${parsed.questions.length} 道题，正在请求 AI 作答`);
     const aiAnswers: Record<string, string> = {};
     for (let qi = 0; qi < parsed.questions.length; qi++) {
       const question = parsed.questions[qi];
@@ -372,29 +525,86 @@ async function processQuiz(client: ChaoxingClient, course: CourseRow, job: Chapt
       if (ans === undefined || ans.trim() === '' || /^(unknown|无法识别|无法判断|看不清)$/i.test(ans.trim())) {
         throw new ManualRequired('AI 未能给出完整答案（可能是图片题无法识别或模型不支持图片），已停止提交');
       }
-      submit[`answer${q.id}`] = ans.trim();
+      if (q.type === 'completion') {
+        // 填空题真实页面是 UEditor：字段 answerEditor<qid><空序号>，值为富文本 HTML（真站抓包确认）。
+        const size = Math.max(1, Math.min(20, Number(submit[`tiankongsize${q.id}`] || 1)));
+        const parts = ans.split(/\n|\||;|；|\uFF5C/).map((v) => v.trim()).filter(Boolean);
+        for (let j = 1; j <= size; j++) {
+          const part = parts[j - 1] ?? (size === 1 ? ans.trim() : '');
+          if (!part) throw new ManualRequired(`填空题第 ${j} 空 AI 未给出答案，已停止提交`);
+          submit[`answerEditor${q.id}${j}`] = `<p>${escapeHtmlText(part)}</p>`;
+        }
+        delete submit[`answer${q.id}`];
+      } else if (q.type === 'shortanswer') {
+        submit[`answer${q.id}`] = `<p>${escapeHtmlText(ans.trim()).replace(/\n/g, '<br/>')}</p>`;
+      } else {
+        submit[`answer${q.id}`] = mapQuizOptionAnswer(q, ans).trim();
+      }
     }
-    // 学习通 addStudentWorkNew：pyFlag="1" 保存草稿，pyFlag="" 正式提交。
-    submit.pyFlag = autoSubmit ? '' : '1';
-    const res = await client.request('https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew', {
+    const page$ = cheerio.load(pageRes.text);
+    const formAction = String(page$('form').first().attr('action') || '');
+    if (!formAction) throw new ManualRequired('未找到测验提交地址（form action 缺失）');
+    let submitUrl: URL;
+    try { submitUrl = new URL(formAction, pageRes.finalUrl); } catch { throw new ManualRequired('测验提交地址格式异常'); }
+    // 交卷前校验与页面 btnBlueSubmit → validateTimeNew 一致（status=1 账号异常）。
+    try {
+      const vq = new URLSearchParams({ classId: course.class_id, courseId: course.source_id, knowledgeId: String(defaults.knowledgeid || ''), cpi: String(defaults.cpi || course.cpi || '') });
+      const vr = await client.request(`https://mooc1.chaoxing.com/mooc-ans/work/validate?${vq.toString()}`, { headers: { Referer: pageRes.finalUrl }, cache: 'bypass' });
+      let vj: any = null; try { vj = JSON.parse(vr.text); } catch { /* ignore */ }
+      if (Number(vj?.status) === 1) throw new ManualRequired('交卷前校验提示账号异常（work/validate status=1），请检查登录态');
+    } catch (error) {
+      if (error instanceof ManualRequired || error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
+    }
+    if (autoSubmit) {
+      // 正式交卷：<form action="addStudentWorkNewWeb?..."> + formType=post&saveStatus=1&version=N，pyFlag=''。
+      submitUrl.searchParams.set('formType', 'post');
+      submitUrl.searchParams.set('saveStatus', '1');
+      submitUrl.searchParams.set('version', String(Number(submitUrl.searchParams.get('version') || 0) + 1));
+      submit.pyFlag = '';
+      submit.enc = submit.enc || '';
+      if (!submit.answerId && submit.workAnswerId) submit.answerId = submit.workAnswerId;
+    } else {
+      const draft = new URL('https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew');
+      draft.searchParams.set('_classId', course.class_id);
+      draft.searchParams.set('courseid', course.source_id);
+      draft.searchParams.set('token', String(submit.enc_work || ''));
+      draft.searchParams.set('totalQuestionNum', String(submit.totalQuestionNum || ''));
+      draft.searchParams.set('ua', 'pc');
+      draft.searchParams.set('formType', 'post');
+      draft.searchParams.set('saveStatus', '1');
+      draft.searchParams.set('version', '1');
+      draft.searchParams.set('tempsave', '1');
+      submitUrl = draft;
+      submit.pyFlag = '1';
+    }
+    const res = await client.request(submitUrl.toString(), {
       method: 'POST', body: new URLSearchParams(submit),
-      headers: { Referer: pageRes.finalUrl, 'X-Requested-With': 'XMLHttpRequest', Origin: 'https://mooc1.chaoxing.com' },
+      headers: { Referer: pageRes.finalUrl, 'X-Requested-With': 'XMLHttpRequest', Origin: 'https://mooc1.chaoxing.com', 'Content-Type': 'application/x-www-form-urlencoded' },
     });
     let json: any = {};
     try { json = JSON.parse(res.text); } catch { /* ignore */ }
     if (!json.status) {
       const msg = String(json.msg || '').slice(0, 120);
       if (/已过期/.test(msg)) throw new ManualRequired('测验已过期，跳过');
-      throw new ManualRequired(`测验保存未确认：${msg || '返回格式异常'}`);
+      throw new ManualRequired(`测验${autoSubmit ? '交卷' : '保存'}未确认：${msg || '返回格式异常'}`);
     }
     if (!autoSubmit) {
       appendLog(jobId, '章节测验答案已保存为草稿（未提交）');
       throw new AwaitingSubmit('章节测验答案已全部保存为草稿，尚未提交；请打开学习通核对后手动提交');
     }
-    appendLog(jobId, '章节测验已提交');
-  } catch (error) {
-    if (error instanceof ManualRequired || error instanceof AwaitingSubmit || error instanceof VerificationRequiredError) throw error;
-    throw new ManualRequired(`章节测验处理失败：${(error as Error).message}`);
+    appendLog(jobId, `章节测验已交卷（第 ${attempt} 次），正在回查结果`);
+    let passed = false;
+    for (let wait = 0; wait < 3 && !passed; wait++) {
+      await sleep(1500);
+      try {
+        passed = Boolean((await client.fetchCoursePoints(parsedCourse, { fresh: true })).find((p: any) => p.id === pointId)?.completed);
+        if (passed) { appendLog(jobId, '章节测验已通过，学习通确认章节完成'); return; }
+      } catch (error) {
+        if (error instanceof AuthError || error instanceof VerificationRequiredError) throw error;
+      }
+    }
+    if (attempt >= maxAttempts) throw new ManualRequired(`测验已提交 ${attempt} 次仍未达到及格线，已停止自动重做`);
+    appendLog(jobId, `测验未通过及格线，准备第 ${attempt + 1} 次重做`);
   }
 }
 
@@ -906,7 +1116,7 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
       } else if (chapterJob.type === 'book') {
         await processBook(client, course, chapterJob);
       } else if (chapterJob.type === 'discussion') {
-        await processDiscussion(client, course, chapterJob);
+        await processDiscussion(client, course, chapterJob, defaults, job.id);
       } else if (chapterJob.type === 'read') {
         await processRead(client, course, chapterJob, defaults);
       } else if (chapterJob.type === 'live') {
@@ -959,7 +1169,16 @@ async function runChapterJob(job: AutomationJob, client: ChaoxingClient): Promis
   const summary = summarizeChapterPoints(results);
   const outcome = chapterOutcome(summary);
   const detail = describeChapterSummary(summary).slice(0, 260);
-  if (outcome === 'done') throw new ManualRequired(`任务点已执行，但学习通尚未标记章节完成：${detail}；请稍后刷新或手动检查`);
+  if (outcome === 'done') {
+    // 仅阅读/图片等没有 jobid 的任务点，readv2 不会直接落库完成；真站“1.2 程序结构”实测踩到。
+    // 和空页面章节一样补一次 studentstudyAjax 并回查完成状态，避免不必要地转人工。
+    if (await completeEmptyChapter()) {
+      appendLog(job.id, '学习通已确认章节完成（studentstudyAjax 补确认）');
+      clearPointStates(task.id);
+      return;
+    }
+    throw new ManualRequired(`任务点已执行，但学习通尚未标记章节完成：${detail}；请稍后刷新或手动检查`);
+  }
   if (outcome === 'awaiting') throw new AwaitingSubmit(detail);
   if (outcome === 'retryable') throw new Error(detail);
   throw new ManualRequired(`已处理其余任务点；${detail}`);
@@ -1052,22 +1271,22 @@ async function processQueuedJob(job: AutomationJob): Promise<void> {
 }
 
 async function drainQueue(): Promise<void> {
-  if (working) return;
-  working = true;
-  try {
-    const concurrency = getAutomationConcurrency();
-    await Promise.all(Array.from({ length: concurrency }, async () => {
-      for (;;) {
-        const job = all<AutomationJob>("SELECT * FROM automation_jobs WHERE status = 'queued' ORDER BY id LIMIT 1")[0];
-        if (!job) return;
-        // 选择与抢占在同一个同步 tick 内完成，多 worker 不会拿到同一条 queued。
-        run("UPDATE automation_jobs SET status = 'running', started_at = ?, message = ?, attempts = attempts + 1 WHERE id = ?", nowIso(), '执行中', job.id);
-        appendLog(job.id, '开始执行');
-        await processQueuedJob(job);
-      }
-    }));
-  } finally {
-    working = false;
+  const concurrency = getAutomationConcurrency();
+  // 按活动 worker 数补位：之前用布尔 working 标志，只要还有一个任务在跑，新入队的任务
+  // 就不会被空闲槽位接走（真机批量入队后只跑 1 个）。现在每个任务结束都会立刻补下一个。
+  while (activeWorkers < concurrency) {
+    const job = all<AutomationJob>("SELECT * FROM automation_jobs WHERE status = 'queued' ORDER BY id LIMIT 1")[0];
+    if (!job) return;
+    // 选择与抢占在同一个同步 tick 内完成，不会被重复领取。
+    run("UPDATE automation_jobs SET status = 'running', started_at = ?, message = ?, attempts = attempts + 1 WHERE id = ?", nowIso(), '执行中', job.id);
+    appendLog(job.id, '开始执行');
+    activeWorkers++;
+    void processQueuedJob(job)
+      .catch((error) => { console.error('[automation] 任务执行异常', error); })
+      .finally(() => {
+        activeWorkers = Math.max(0, activeWorkers - 1);
+        setTimeout(() => { void drainQueue().catch((e) => console.error('[automation]', e)); }, 0);
+      });
   }
 }
 

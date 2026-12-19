@@ -74,8 +74,27 @@ export async function answerQuestionDetailed(
       // 单次采样失败不污染其他样本；全部失败由投票器返回空。
     }
   }
-  const voted = voteAnswers(samples, sampleCount <= 1 ? 1 : Math.ceil(sampleCount / 2));
-  return { answer: voted.answer, confidence: voted.confidence, votes: voted.votes, sampleCount, source: 'ai' };
+  let voted = voteAnswers(samples, sampleCount <= 1 ? 1 : Math.ceil(sampleCount / 2));
+  // 采样分歧时追加独立采样（最多 11 次）直到形成多数；仍僵持则采用出现次数最多的答案。
+  // 之前 3 次采样一旦 1:1:1 就返回空，整份测验被转人工；真站第一章测验第 9 题实测踩到。
+  const maxSamples = Math.min(11, Math.max(sampleCount, 9));
+  for (let i = sampleCount; i < maxSamples && !voted.answer && sampleCount > 1; i++) {
+    try {
+      const raw = await askAi([question], client, mode, traceCtx);
+      const normalized = normalizeAnswer(String(raw[question.id] || ''), question.type, values);
+      if (normalized) samples.push(normalized);
+    } catch { /* ignore single failure */ }
+    if (samples.length >= 2) voted = voteAnswers(samples, 1);
+  }
+  if (!voted.answer && samples.length > 0) {
+    const counts = new Map<string, number>();
+    for (const sample of samples) counts.set(sample, (counts.get(sample) || 0) + 1);
+    const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    if (ranked.length > 0) {
+      voted = { answer: ranked[0][0], confidence: ranked[0][1] / samples.length, votes: Object.fromEntries(ranked) };
+    }
+  }
+  return { answer: voted.answer, confidence: voted.confidence, votes: voted.votes, sampleCount: samples.length, source: 'ai' };
 }
 
 export async function answerQuestion(

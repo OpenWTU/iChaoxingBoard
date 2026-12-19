@@ -218,17 +218,20 @@ export function parseChapterCards(html: string): ChapterCardsResult {
     const prop = card.property || {};
     const resourceType = String(card.resourceType || prop.resourceType || '').toLowerCase();
     const cardType = String(card.type || prop.type || '').toLowerCase();
+    // 新版附件把模块名放在 property.module（如 insertbbs/insertwork），卡片 type 可能为空；
+    // 混排“视频+讨论题”章节里讨论点曾因此被识别成空类型并转人工。
+    const moduleName = String(prop.module || (card as any).module || '').toLowerCase();
     let type = cardType || resourceType;
-    const isLive = type.includes('live') || prop.liveId != null || prop.streamName != null ||
+    const isLive = type.includes('live') || moduleName.includes('live') || prop.liveId != null || prop.streamName != null ||
       String(prop.type || '').toLowerCase().includes('live') || String(prop.resourceType || '').toLowerCase().includes('live');
     if (isLive) type = 'live';
-    else if (type === 'video' || type === 'insertvideo') type = 'video';
-    else if (type === 'audio' || type === 'insertaudio') type = 'audio';
-    else if (type === 'document' || type === 'insertdoc' || type === 'insertppt' || type === 'documentid') type = 'document';
-    else if (type === 'workid' || type === 'work') type = 'work';
-    else if (type === 'read' || type === 'readv2') type = 'read';
-    else if (type === 'book' || type === 'insertbook' || type === 'insertbookid' || resourceType.includes('book')) type = 'book';
-    else if (type === 'bbs' || type === 'topic' || type === 'discuss' || type === 'discussion' || resourceType.includes('bbs') || resourceType.includes('topic')) type = 'discussion';
+    else if (type === 'video' || type === 'insertvideo' || moduleName === 'insertvideo') type = 'video';
+    else if (type === 'audio' || type === 'insertaudio' || moduleName === 'insertaudio') type = 'audio';
+    else if (type === 'document' || type === 'insertdoc' || type === 'insertppt' || type === 'documentid' || moduleName === 'insertdoc' || moduleName === 'insertppt') type = 'document';
+    else if (type === 'workid' || type === 'work' || moduleName === 'work' || moduleName === 'insertwork') type = 'work';
+    else if (type === 'read' || type === 'readv2' || moduleName === 'insertread') type = 'read';
+    else if (type === 'book' || type === 'insertbook' || type === 'insertbookid' || resourceType.includes('book') || moduleName === 'insertbook') type = 'book';
+    else if (type === 'bbs' || type === 'topic' || type === 'discuss' || type === 'discussion' || resourceType.includes('bbs') || resourceType.includes('topic') || moduleName === 'insertbbs' || moduleName.includes('bbs') || moduleName.includes('topic')) type = 'discussion';
     else if (card.job == null) type = 'read';
     const name = String(prop.name || prop.title || (type === 'live' ? '直播任务' : type === 'read' ? '阅读任务' : type === 'work' ? '章节测验' : '章节任务'));
     if (!card.jobid && !card.job && !card.id && type !== 'read') continue;

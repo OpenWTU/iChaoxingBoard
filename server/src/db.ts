@@ -17,16 +17,34 @@ export function setSetting(key: string, value: unknown): void {
   `).run(key, JSON.stringify(value), new Date().toISOString());
 }
 
+function isSqliteBusy(error: unknown): boolean {
+  return /database is locked|SQLITE_BUSY|database table is locked/i.test(String((error as any)?.message || error));
+}
+
+/** SQLite 忙碌时短暂重试：主路径已用 WAL+busy_timeout，这里兜底极端的锁竞争。 */
+function withBusyRetry<T>(fn: () => T, attempts = 6): T {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try { return fn(); } catch (error) {
+      lastError = error;
+      if (!isSqliteBusy(error)) throw error;
+      const end = Date.now() + 20 * (attempt + 1);
+      while (Date.now() < end) { /* 同步忙等（仅数据库锁竞争时触发，几十毫秒级） */ }
+    }
+  }
+  throw lastError;
+}
+
 export function all<T = any>(sql: string, ...params: any[]): T[] {
-  return db.prepare(sql).all(...params) as T[];
+  return withBusyRetry(() => db.prepare(sql).all(...params)) as T[];
 }
 
 export function get<T = any>(sql: string, ...params: any[]): T | undefined {
-  return db.prepare(sql).get(...params) as T | undefined;
+  return withBusyRetry(() => db.prepare(sql).get(...params)) as T | undefined;
 }
 
 export function run(sql: string, ...params: any[]): { changes: number; lastInsertRowid: number | bigint } {
-  return db.prepare(sql).run(...params);
+  return withBusyRetry(() => db.prepare(sql).run(...params));
 }
 
 /**
@@ -62,15 +80,17 @@ export function resolveOlderManualJobs(taskId: string, keepJobId: number): numbe
 }
 
 export function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  return withBusyRetry(() => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* 已自动回滚 */ }
+      throw error;
+    }
+  }, 4);
 }
 
 export function logActivity(type: string, message: string, meta: unknown = {}): void {

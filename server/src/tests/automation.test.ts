@@ -326,3 +326,20 @@ test('独立逐题作业：多选题允许合法单字母答案，并按选项�
   assert.equal(normalizeObjectiveAnswer('和平、民主', q), 'AC');
   assert.equal(normalizeObjectiveAnswer('A', q), 'A');
 });
+
+
+test('随机选项：多选 num_option_dx 的 data 才是真实提交值，显示标签仅作 AI 位置', () => {
+  const html = `<form><div class="TiMu newTiMu" data="q1">
+    <div class="Zy_TItle"><span class="newZy_TItle">【多选题】</span>合法的注释有？</div>
+    <ul>
+      <li aria-label="C int选择"><span class="num_option_dx choiceq1 check_answer_dx" data="C">A</span> int</li>
+      <li aria-label="A const选择"><span class="num_option_dx choiceq1" data="A">B</span> const</li>
+      <li aria-label="B return选择"><span class="num_option_dx choiceq1" data="B">C</span> return</li>
+    </ul>
+    <input type="hidden" name="answerq1" value="" />
+    <input type="hidden" name="answertypeq1" value="1" />
+  </div></form>`;
+  const parsed = parseQuizQuestions(html);
+  assert.deepEqual(parsed.questions[0].options, ['int', 'const', 'return']);
+  assert.deepEqual((parsed.questions[0] as any).optionValues, ['C', 'A', 'B']);
+});

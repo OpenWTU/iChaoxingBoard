@@ -90,3 +90,16 @@ Playwright 真实浏览器兜底、字体混淆解码、四级答题链路、掉
 - `automation.drainQueue` 支持 `STUDY_AUTOMATION_CONCURRENCY` 多 worker（默认 2，最大 6）；`videoScheduler` 提供跨章节共享的 `Semaphore` 与 `mapVideoLimit`，总视频并发由 `STUDY_VIDEO_CONCURRENCY` 控制。
 - 取消联动：`/api/automation/jobs/:id/cancel` 触发 `abortAutomationJob`，directVideo / browserVideo / androidVideo 都支持 AbortSignal；browserVideo finally 会关闭 Chrome 并清理临时 profile。
 - 测试更新至 52/52；真机并发与后台行为因当前无设备保留手工验收。
+
+
+### 2026-12-20 真站章节测验与讨论修复记录
+
+- 随机选项：学习通答题页每个选项的显示字母与提交值不同。单选/判断的 span 为 `.num_option`，多选为 `.num_option_dx`，`data` 才是应写入 `answer<qid>` 的值；不能使用 `li[aria-label]`（其前缀是原始字母）。解析时保留显示顺序、剥离显示标签（如 `A `），AI 返回的字母按选项数组下标解释，再映射为 `data`。
+- 填空题：UEditor 字段名为 `answerEditor<qid><空序号>`（值为 `<p>...</p>` 富文本），并需保留 `tiankongsize<qid>`、`answertype<qid>`；简答题字段 `answer<qid>` 同样为富文本 HTML。
+- 交卷：真实页面 `btnBlueSubmit` → `toadd` → `form1submit()` 最终 POST 到 `<form action="addStudentWorkNewWeb?...">`，追加 `formType=post&saveStatus=1&version=N`，`pyFlag=''`；交卷前 `work/validate` 返回 status=1 表示账号异常，status=3 正常。
+- 重做：未达到及格线时页面状态 `未达到及格线，请重做`，可继续通过同一 `api/work` 页面再作答；提交后返回 `stuStatus=5`。达到待批阅时 `stuStatus=3`，页面为“待批阅”，有简答题需教师批阅；页面脚本 `reediter()` 指向 `work/doHomeWorkNew?...&oldWorkId=...&enc=...`，会生成新的可作答页面。
+- 正确答案参考：1.5 第一章基础测验 Q8 填空为 `main()`；Q9 为 `#include`；Q3 合法注释为 `// 注释 //`、`/* 多行注释 */`、`// 单行注释`。Q10 简答需包含 C 代码、思路与流程图，提交后在“待批阅”等待教师评分。
+- 讨论题：`bbscircle/chapter?...mtopicid=<mid>&jobid=<jobid>&isJob=true` 取 `#topicMainDiv` 的 `data` 主题页、`urlToken`，POST `groupweb.chaoxing.com/pc/invitation/<uuid>/addReplys`；回查 `isFinished`。
+- SQLite：`database.ts` 初始化后启用 `journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=15000`，`db.ts` 的 `withBusyRetry` 对 `SQLITE_BUSY` 短重试，解决并发上报时 `database is locked`。
+- 队列：`drainQueue` 改用 `activeWorkers` 计数，每完成一个任务立即领取下一个排队任务，修复多 worker 下新任务只能等全部空闲才启动的问题。
+- AI：选择题投票无多数时继续追加采样（最多 11 次），仍无多数取出现次数最多者；判断题提示改为按教材通常表述判断，避免“绝对化措辞即判错”误伤 C 语言常识题。

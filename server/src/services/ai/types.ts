@@ -5,6 +5,8 @@ export interface AiSubQuestion {
   type: AiQuestionType;
   title: string;
   options: string[];
+  /** 选项显示顺序对应的真实提交值（学习通随机选项时 data 属性为原始字母，显示字母可能与提交值不同）。 */
+  optionValues?: string[];
   images?: string[];
 }
 
@@ -13,6 +15,8 @@ export interface AiQuestion {
   type: AiQuestionType;
   title: string;
   options: string[];
+  /** 选项显示顺序对应的真实提交值（学习通随机选项时 span data 为原始字母，显示字母可能与提交值不同）。 */
+  optionValues?: string[];
   images?: string[];
   /** 阅读理解/配比/阅读材料等复合题的子题；扁平表单仍按小题提交。 */
   subQuestions?: AiSubQuestion[];
