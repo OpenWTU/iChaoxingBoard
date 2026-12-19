@@ -21,7 +21,21 @@ declare global {
   }
 }
 
-/** 学习通验证弹窗：验证码直接显示图片；滑块/人脸/二次验证等打开验证页由用户完成后确认。 */
+const KIND_LABELS: Record<string, string> = {
+  captcha: '图片验证码',
+  slider: '滑块验证',
+  face: '人脸核验',
+  qr: '二维码验证',
+  login: '登录验证',
+  generic: '安全验证',
+};
+
+/**
+ * 统一安全验证弹窗：
+ * - 图片验证码：显示验证码图片和输入框；
+ * - 滑块/人脸/二维码/二次验证：打开带 Cookie 的验证页，完成后确认；
+ * - 两者共用同一个 /verify 接口、同一个轮询、超时、取消和自动续跑逻辑。
+ */
 export default function VerificationModal() {
   const { toast, bump, syncNow } = useApp();
   const [verification, setVerification] = useState<VerificationInfo | null>(null);
@@ -32,6 +46,7 @@ export default function VerificationModal() {
   const currentId = verification?.id || '';
   const kind = verification?.kind || 'generic';
   const isImageCaptcha = kind === 'captcha';
+  const kindLabel = KIND_LABELS[kind] || '安全验证';
 
   const poll = useCallback(async () => {
     try {
@@ -82,36 +97,26 @@ export default function VerificationModal() {
     if (syncOnly) void syncNow();
   };
 
-  const submit = async () => {
+  /** 统一提交：验证码带 code，页面验证不带 code；后端 /verify 自动选择对应验证方式。 */
+  const verify = async () => {
     if (!verification || busy) return;
     setBusy(true);
     setError('');
     try {
-      const res = await post<{ ok: boolean; message: string; requeuedJobId?: number }>(`/verification/${verification.id}/submit`, { code: code.trim() });
-      if (res.ok) finish(res.message || '验证通过，任务继续执行', verification.jobId == null);
-      else {
-        setError(res.message || '验证码未通过，请重新输入');
+      const payload = isImageCaptcha ? { code: code.trim() } : {};
+      const res = await post<{ ok: boolean; message: string; requeuedJobId?: number }>(`/verification/${verification.id}/verify`, payload);
+      if (res.ok) {
+        finish(res.message || '验证通过，任务继续执行', verification.jobId == null);
+        return;
+      }
+      setError(res.message || (isImageCaptcha ? '验证码未通过，请重新输入' : '验证尚未完成，请继续完成验证'));
+      if (isImageCaptcha) {
         setCode('');
         void loadCaptcha(verification.id);
       }
     } catch (e) {
-      setError((e as Error).message || '验证码提交失败');
-      void loadCaptcha(verification.id);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const confirm = async () => {
-    if (!verification || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const res = await post<{ ok: boolean; message: string; requeuedJobId?: number }>(`/verification/${verification.id}/confirm`);
-      if (res.ok) finish(res.message || '验证通过，任务继续执行', verification.jobId == null);
-      else setError(res.message || '验证尚未完成，请继续完成验证');
-    } catch (e) {
-      setError((e as Error).message || '验证状态确认失败');
+      setError((e as Error).message || '验证提交失败');
+      if (isImageCaptcha) void loadCaptcha(verification.id);
     } finally {
       setBusy(false);
     }
@@ -161,51 +166,58 @@ export default function VerificationModal() {
 
   if (!verification) return null;
 
-  const title = isImageCaptcha ? '学习通需要验证码' : '学习通需要安全验证';
+  const title = `学习通需要${kindLabel}`;
+  const primaryLabel = busy ? '验证中…' : (isImageCaptcha ? '提交并继续' : '我已完成验证，继续');
+  const primaryDisabled = busy || (isImageCaptcha && !code.trim());
+
   return (
     <div className="modal-wrap" role="dialog" aria-modal="true" aria-label={title}>
       <div className="modal" style={{ width: 'min(440px, 100%)' }}>
         <div className="modal-head"><h3>{title}</h3></div>
         <div className="modal-body">
           <p style={{ margin: 0, fontSize: 13, lineHeight: 1.7 }}>{verification.jobTitle ? `任务：${verification.jobTitle}` : '同步学习通'}</p>
-          {isImageCaptcha ? (
+          <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
+            {isImageCaptcha
+              ? '输入图片中的 4 位验证码。提交成功后，当前任务会自动继续，无需重新加入队列。'
+              : (verification.message || '请打开验证页面完成滑块、人脸或二次验证，完成后回到这里确认。')}
+          </p>
+          {isImageCaptcha && (
             <>
-              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>输入图片中的 4 位验证码。提交成功后，当前任务会自动继续，无需重新加入队列。</p>
               {image ? (
                 <img src={image} alt="验证码" style={{ width: 140, height: 60, objectFit: 'contain', borderRadius: 8, border: '1px solid var(--line)', background: '#fff' }} />
               ) : <div className="hint">正在加载验证码图片…</div>}
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   className="input"
+                  type="text"
+                  inputMode="text"
+                  enterKeyHint="done"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/[^0-9a-zA-Z]/g, '').slice(0, 6))}
                   placeholder="输入验证码"
                   maxLength={6}
-                  autoFocus
-                  onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }}
+                  aria-label="验证码"
+                  onFocus={(e) => { e.currentTarget.scrollIntoView({ block: 'center' }); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void verify(); }}
                 />
                 <button type="button" className="btn btn-sm" onClick={() => void loadCaptcha(verification.id)} disabled={busy}>刷新</button>
               </div>
             </>
-          ) : (
-            <>
-              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-                {verification.message || '学习通要求完成滑块、人脸或二次验证。'}
-                请点击“打开验证页面”，在验证页面完成后回到这里点击“我已完成验证，继续”。
-              </p>
-              <button type="button" className="btn btn-soft btn-sm" onClick={() => void openVerificationPage()} disabled={busy}>打开验证页面</button>
-            </>
           )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => void openVerificationPage()} disabled={busy}>打开验证页面</button>
+            {isImageCaptcha && <span className="hint" style={{ alignSelf: 'center' }}>图片看不清时，可打开验证页完成。</span>}
+          </div>
           {error && <div className="inline-error" style={{ fontSize: 12 }}>{error}</div>}
           <div className="hint">验证由学习通官方页面完成，账号 Cookie 不会离开本机。</div>
         </div>
         <div className="modal-foot">
           <button type="button" className="btn btn-sm" onClick={() => void cancel()} disabled={busy}>取消验证</button>
-          {isImageCaptcha ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void submit()} disabled={busy || !code.trim()}>{busy ? '验证中…' : '提交并继续'}</button>
-          ) : (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void confirm()} disabled={busy}>{busy ? '确认中…' : '我已完成验证，继续'}</button>
-          )}
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void verify()} disabled={primaryDisabled}>{primaryLabel}</button>
         </div>
       </div>
     </div>

@@ -13,6 +13,7 @@ const {
   cancelVerification,
   createVerificationSession,
   getPendingVerification,
+  resolveVerification,
   submitVerificationCode,
 } = await import('../services/verification.ts');
 
@@ -109,4 +110,26 @@ test('取消验证：任务转为需要人工，验证会话取消', async () =>
   assert.equal(result.ok, true);
   assert.equal(get<any>('SELECT status FROM verification_sessions WHERE id = ?', session.id)?.status, 'cancelled');
   assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', jobId)?.status, 'manual_required');
+});
+
+
+test('统一验证入口：不传验证码时走页面验证确认，通过后任务续跑', async () => {
+  vault.set('chaoxingCookies', { _uid: 'u', UID: 'u' });
+  const jobId = makeJob('waiting_verification');
+  const session = makeSession(jobId);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('backclazzdata')) return response('{"channelList":[{"course":{"id":"c1"}}]}');
+    return response('not found', 404);
+  }) as typeof fetch;
+  try {
+    const result = await resolveVerification(session.id, {});
+    assert.equal(result.ok, true);
+    assert.equal(result.requeuedJobId, jobId);
+    assert.equal(get<any>('SELECT status FROM automation_jobs WHERE id = ?', jobId)?.status, 'queued');
+    assert.equal(get<any>('SELECT status FROM verification_sessions WHERE id = ?', session.id)?.status, 'verified');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

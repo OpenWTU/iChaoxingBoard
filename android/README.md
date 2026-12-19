@@ -130,3 +130,4 @@ android/app/build/outputs/apk/release/app-release.apk
 - 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 2）。
 - 环境伪装：隐藏播放 WebView 与安全验证 WebView 使用桌面 Chrome UA，并注入 `study-browser-fingerprint.js`，统一 navigator/screen/WebGL/时区等页面指纹；验证页由应用内新 WebView 打开并注入当前 Cookie。
 - 验证页跳转保护：主 WebView 拦截所有 Chaoxing 验证地址，不让它直接打开验证页（主 WebView 没有 Node Cookie，会 404），而是转交带 Cookie 的原生验证 WebView；前端 `window.open` 也会带上 `study_verification_id` 供原生侧识别。
+- 输入法：主 WebView 设置为可聚焦并 `requestFocus()`，Activity 使用 `windowSoftInputMode="adjustResize"`；验证码输入框不使用 `autoFocus`，点击输入框会正常弹出软键盘。

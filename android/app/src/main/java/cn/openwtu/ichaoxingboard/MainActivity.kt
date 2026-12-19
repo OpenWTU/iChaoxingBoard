@@ -16,6 +16,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -334,7 +335,11 @@ class MainActivity : Activity() {
         }
         view.setDownloadListener(DownloadListener { url, _, _, _, _ -> openExternal(Uri.parse(url)) })
         view.addJavascriptInterface(NativeBridge(), "StudyNative")
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
         setContentView(view)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        view.requestFocus()
         view.loadUrl("$baseUrl/")
     }
 

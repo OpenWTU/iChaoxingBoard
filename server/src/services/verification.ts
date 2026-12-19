@@ -283,6 +283,17 @@ export async function submitVerificationCode(id: string, code: string): Promise<
   return { ok: false, message: probe.verification ? '验证码未通过，请重新输入' : (probe.message || '验证码未通过，请稍后重试'), status: 'pending' };
 }
 
+/**
+ * 统一验证入口：
+ * - 传入 code：按图片验证码提交并探测会话；
+ * - 不传 code：用户已在验证页完成滑块/人脸/二次验证，直接探测会话。
+ * 两种方式共用同一套 probeSession / completeVerification / 超时与续跑逻辑。
+ */
+export async function resolveVerification(id: string, input: { code?: string } = {}): Promise<VerificationSubmitResult> {
+  const code = String(input.code || '').trim();
+  return code ? submitVerificationCode(id, code) : confirmVerification(id);
+}
+
 export function cancelVerification(id: string): { ok: boolean; message: string } {
   const session = getVerificationSession(id);
   if (!session) return { ok: false, message: '验证会话不存在' };

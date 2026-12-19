@@ -6,6 +6,7 @@ import {
   getPendingVerification,
   getVerificationCaptcha,
   getVerificationSession,
+  resolveVerification,
   submitVerificationCode,
 } from '../../services/verification.ts';
 import { kickAutomationWorker } from '../../services/automation.ts';
@@ -35,6 +36,12 @@ router.post('/verification/:id/open', route(async (req, res) => {
   const session = getVerificationSession(String(req.params.id));
   if (!session || session.status !== 'pending') return res.status(404).json({ error: '验证会话不存在或已结束' });
   const result = await openVerificationInBrowser(session.id, session.verifyUrl);
+  res.json(result);
+}));
+
+router.post('/verification/:id/verify', route(async (req, res) => {
+  const result = await resolveVerification(String(req.params.id), { code: typeof req.body?.code === 'string' ? req.body.code : '' });
+  if (result.ok && result.requeuedJobId) kickAutomationWorker();
   res.json(result);
 }));
 

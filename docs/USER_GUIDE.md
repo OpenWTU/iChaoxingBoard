@@ -679,7 +679,8 @@ filesDir/node-data/
 | POST | `/api/automation/jobs/:id/cancel` | 取消排队或执行中的任务 |
 | GET | `/api/verification/pending` | 获取当前等待验证码的会话（含任务标题） |
 | GET | `/api/verification/:id/captcha` | 获取验证码图片 data URL |
-| POST | `/api/verification/:id/submit` | 提交验证码，body：`{ code }`；成功后任务自动继续 |
+| POST | `/api/verification/:id/verify` | **统一验证入口**：body 带 `code` 时提交验证码，不带 `code` 时确认验证页已完成；成功后任务自动继续 |
+| POST | `/api/verification/:id/submit` | 提交验证码（兼容旧接口），body：`{ code }` |
 | POST | `/api/verification/:id/confirm` | 通用验证完成后确认；后端探测会话，通过后自动继续任务 |
 | POST | `/api/verification/:id/open` | 桌面端打开带 Cookie 的真实浏览器验证窗口 |
 | POST | `/api/verification/:id/cancel` | 取消验证码验证 |
