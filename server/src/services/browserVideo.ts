@@ -90,11 +90,11 @@ export function findBrowserExecutable(): string | null {
   return null;
 }
 
-interface CdpClientOptions {
+export interface CdpClientOptions {
   onEvent: (msg: any) => void;
 }
 
-class CdpClient {
+export class CdpClient {
   private ws: WebSocket;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();

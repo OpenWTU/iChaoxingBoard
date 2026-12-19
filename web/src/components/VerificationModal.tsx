@@ -117,13 +117,29 @@ export default function VerificationModal() {
     }
   };
 
-  const openVerificationPage = () => {
+  const openVerificationPage = async () => {
     if (!verification) return;
     const native = window.StudyNative?.openVerification;
     if (typeof native === 'function') {
-      try { native(verification.verifyUrl, verification.id); return; } catch { /* fall back to window.open */ }
+      try { native(verification.verifyUrl, verification.id); return; } catch { /* fall back */ }
     }
-    window.open(verification.verifyUrl, '_blank', 'noopener,noreferrer');
+    const marker = `study_verification_id=${encodeURIComponent(verification.id)}`;
+    const target = verification.verifyUrl + (verification.verifyUrl.includes('#') ? '&' : '#') + marker;
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    if (isAndroid) {
+      // Android 主 WebView 会拦截该地址并改用带 Cookie 的应用内验证 WebView。
+      window.open(target, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    // 桌面端：由本地 Node 启动真实浏览器窗口，并通过 CDP 注入当前学习通 Cookie 后打开验证页。
+    try {
+      const res = await post<{ ok: boolean; message: string }>(`/verification/${verification.id}/open`);
+      if (res.ok) { toast(res.message || '已打开验证窗口', 'info'); return; }
+      setError(res.message || '打开验证窗口失败，请重试');
+    } catch (e) {
+      setError((e as Error).message || '打开验证窗口失败，请重试');
+    }
+    window.open(target, '_blank', 'noopener,noreferrer');
   };
 
   const cancel = async () => {
@@ -177,7 +193,7 @@ export default function VerificationModal() {
                 {verification.message || '学习通要求完成滑块、人脸或二次验证。'}
                 请点击“打开验证页面”，在验证页面完成后回到这里点击“我已完成验证，继续”。
               </p>
-              <button type="button" className="btn btn-soft btn-sm" onClick={openVerificationPage} disabled={busy}>打开验证页面</button>
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => void openVerificationPage()} disabled={busy}>打开验证页面</button>
             </>
           )}
           {error && <div className="inline-error" style={{ fontSize: 12 }}>{error}</div>}

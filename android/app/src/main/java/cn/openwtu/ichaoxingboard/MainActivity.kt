@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -301,8 +302,17 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val host = uri.host.orEmpty()
-                val inApp = host == "127.0.0.1" || host == "localhost" ||
-                    host == "chaoxing.com" || host.endsWith(".chaoxing.com")
+                val path = uri.path.orEmpty()
+                val isChaoxing = host == "chaoxing.com" || host.endsWith(".chaoxing.com")
+                val isVerification = isChaoxing && Regex("antispiderShowVerify|processVerify|verify|captcha|slider|face", RegexOption.IGNORE_CASE).containsMatchIn(path)
+                if (isVerification) {
+                    // 绝不让主 WebView 直接打开验证页（它没有 Node 的 Cookie，会 404）。
+                    val id = uri.fragment?.substringAfter("study_verification_id=", "")?.substringBefore('&').orEmpty()
+                    val cleanUrl = uri.buildUpon().fragment(null).build().toString()
+                    openVerificationFromMain(cleanUrl, id)
+                    return true
+                }
+                val inApp = host == "127.0.0.1" || host == "localhost" || isChaoxing
                 if (inApp) return false
                 return openExternal(uri)
             }
@@ -336,6 +346,24 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 主 WebView 拦截到验证地址时，转交给带 Cookie 的应用内验证 WebView；没有 id 时从后端取当前待验证会话。 */
+    private fun openVerificationFromMain(url: String, id: String) {
+        if (id.isNotBlank()) {
+            runOnUiThread { showVerificationDialog(url, id) }
+            return
+        }
+        Thread({
+            val pendingId = try {
+                val body = LocalApi.get("/api/verification/pending", 3000)
+                JSONObject(body ?: "").optJSONObject("verification")?.optString("id", "").orEmpty()
+            } catch (_: Throwable) { "" }
+            runOnUiThread {
+                if (pendingId.isNotBlank()) showVerificationDialog(url, pendingId)
+                else Toast.makeText(this, "当前没有待处理的验证会话，请回到课序重新处理任务", Toast.LENGTH_SHORT).show()
+            }
+        }, "verification-pending").start()
+    }
+
     private fun showVerificationDialog(url: String, id: String) {
         if (destroyed || isFinishing) return
         if (!url.startsWith("https://")) return
@@ -363,20 +391,32 @@ class MainActivity : Activity() {
                     setAcceptCookie(true)
                     setAcceptThirdPartyCookies(dialogWeb, true)
                 }
-                if (cookie.isNotBlank()) {
-                    for (pair in cookie.split(';')) {
-                        val idx = pair.indexOf('=')
-                        if (idx <= 0) continue
-                        val name = pair.substring(0, idx).trim()
-                        val value = pair.substring(idx + 1).trim()
-                        if (name.isBlank()) continue
+                val targetHost = try { Uri.parse(url).host.orEmpty() } catch (_: Throwable) { "" }
+                Log.d("ChaoxingVerify", "open verification url=$url cookieLen=${cookie.length} host=$targetHost")
+                if (cookie.isBlank()) {
+                    Toast.makeText(this, "未获取到学习通 Cookie，请重新登录后再试", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                val cookieTargets = listOf(
+                    "https://mooc1.chaoxing.com/",
+                    "https://mooc1-api.chaoxing.com/",
+                    "https://mooc2-ans.chaoxing.com/",
+                    "https://mooc2.chaoxing.com/",
+                    if (targetHost.isNotBlank()) "https://$targetHost/" else "",
+                ).filter { it.isNotBlank() }.distinct()
+                for (pair in cookie.split(';')) {
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) continue
+                    val name = pair.substring(0, idx).trim()
+                    val value = pair.substring(idx + 1).trim()
+                    if (name.isBlank()) continue
+                    for (target in cookieTargets) {
                         try {
-                            CookieManager.getInstance().setCookie("https://mooc1.chaoxing.com/", "$name=$value; Domain=.chaoxing.com; Path=/; Secure")
-                            CookieManager.getInstance().setCookie("https://mooc1-api.chaoxing.com/", "$name=$value; Domain=.chaoxing.com; Path=/; Secure")
+                            CookieManager.getInstance().setCookie(target, "$name=$value; Domain=.chaoxing.com; Path=/; Secure")
                         } catch (_: Throwable) { /* ignore single cookie */ }
                     }
-                    CookieManager.getInstance().flush()
                 }
+                CookieManager.getInstance().flush()
                 val fingerprintScript = try {
                     assets.open("study-browser-fingerprint.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
                 } catch (_: Throwable) { "" }

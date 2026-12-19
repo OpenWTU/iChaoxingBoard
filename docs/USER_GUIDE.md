@@ -407,7 +407,7 @@ cd android && ./gradlew :app:assembleRelease
 6. 验证码错误会留在弹窗中并刷新图片；10 分钟未完成会超时转为 `manual_required`；
 7. 手动同步遇到验证码时也会弹窗，验证通过后自动重新触发同步。
 
-其他验证类型（滑块、人脸、二维码、二次验证等）走同一套验证会话：弹窗显示“打开验证页面”，Android 端在应用内新 WebView 中打开并注入当前 Cookie，桌面端在新标签页打开；用户在验证页完成后点击“我已完成验证，继续”，后端重新探测会话，通过后任务自动续跑。
+其他验证类型（滑块、人脸、二维码、二次验证等）走同一套验证会话：弹窗显示“打开验证页面”，Android 端在应用内新 WebView 中打开并注入当前 Cookie；桌面端由本地 Node 启动真实 Chrome/Edge 窗口，通过 CDP 注入当前 Cookie 后打开验证页。用户在验证页完成后点击“我已完成验证，继续”，后端重新探测会话，通过后任务自动续跑。
 
 为减少请求特征异常触发的风控，客户端会使用正常桌面 Chrome 的请求头（UA、Sec-Fetch-*、sec-ch-ua、Referer/Origin），页面环境脚本会伪装 navigator/screen/WebGL/时区等常见指纹。该伪装只影响客户端请求与页面 JS 可见信息，不修改账号、Cookie 或平台数据。
 
@@ -681,6 +681,7 @@ filesDir/node-data/
 | GET | `/api/verification/:id/captcha` | 获取验证码图片 data URL |
 | POST | `/api/verification/:id/submit` | 提交验证码，body：`{ code }`；成功后任务自动继续 |
 | POST | `/api/verification/:id/confirm` | 通用验证完成后确认；后端探测会话，通过后自动继续任务 |
+| POST | `/api/verification/:id/open` | 桌面端打开带 Cookie 的真实浏览器验证窗口 |
 | POST | `/api/verification/:id/cancel` | 取消验证码验证 |
 
 ### 14.5 通知与设置

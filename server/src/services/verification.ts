@@ -4,6 +4,7 @@ import { nowIso } from '../time.ts';
 import { vault } from '../vault.ts';
 import { ChaoxingClient, VerificationRequiredError, parseVerificationError, type VerificationKind } from '../chaoxing/client.ts';
 import { notifyInApp } from './notifier.ts';
+import { closeVerificationBrowser } from './browserVerification.ts';
 
 /** 验证码会话：自动化遇到 invalid_verify 后保留任务，用户在弹窗提交验证码，验证成功后自动重新入队。 */
 
@@ -70,6 +71,7 @@ function expireStaleSessions(): void {
   const stale = all<any>("SELECT * FROM verification_sessions WHERE status = 'pending' AND expires_at <= ?", now);
   for (const row of stale) {
     const session = toSession(row);
+    void closeVerificationBrowser(session.id);
     run("UPDATE verification_sessions SET status = 'expired', message = ?, updated_at = ? WHERE id = ?", '验证码验证已超时，请重新处理任务', nowIso(), session.id);
     if (session.jobId) {
       const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
@@ -92,6 +94,7 @@ export function createVerificationSession(jobId: number | null, taskId: string |
         run('UPDATE verification_sessions SET updated_at = ?, expires_at = ?, message = ?, kind = ? WHERE id = ?', nowIso(), Date.now() + ttlMs, error.message, error.kind || 'generic', session.id);
         return { ...session, message: error.message, kind: error.kind || 'generic', updatedAt: nowIso(), expiresAt: Date.now() + ttlMs };
       }
+      void closeVerificationBrowser(session.id);
       run("UPDATE verification_sessions SET status = 'cancelled', updated_at = ? WHERE id = ?", nowIso(), session.id);
     }
   }
@@ -172,6 +175,7 @@ function parseFormAction(html: string, baseUrl: string): string {
 }
 
 function completeVerification(session: VerificationSession, now: string): VerificationSubmitResult {
+  void closeVerificationBrowser(session.id);
   vault.delete('chaoxingAuthExpired');
   run("UPDATE verification_sessions SET status = 'verified', message = ?, updated_at = ? WHERE id = ?", '验证通过', now, session.id);
   let requeuedJobId: number | undefined;
@@ -201,6 +205,7 @@ export async function confirmVerification(id: string): Promise<VerificationSubmi
   const now = nowIso();
   if (probe.ok) return completeVerification(session, now);
   if (probe.authExpired) {
+    void closeVerificationBrowser(id);
     run("UPDATE verification_sessions SET status = 'expired', message = ?, updated_at = ? WHERE id = ?", probe.message || '登录已失效', now, id);
     if (session.jobId) {
       const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
@@ -263,6 +268,7 @@ export async function submitVerificationCode(id: string, code: string): Promise<
   if (probe.ok) return completeVerification(session, now);
 
   if (probe.authExpired) {
+    void closeVerificationBrowser(id);
     run("UPDATE verification_sessions SET status = 'expired', message = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?", probe.message || '登录已失效', now, id);
     if (session.jobId) {
       const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
@@ -282,6 +288,7 @@ export function cancelVerification(id: string): { ok: boolean; message: string }
   if (!session) return { ok: false, message: '验证会话不存在' };
   if (session.status !== 'pending') return { ok: false, message: '验证会话已结束' };
   const now = nowIso();
+  void closeVerificationBrowser(id);
   run("UPDATE verification_sessions SET status = 'cancelled', message = ?, updated_at = ? WHERE id = ?", '用户取消验证码验证', now, id);
   if (session.jobId) {
     const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', session.jobId);
