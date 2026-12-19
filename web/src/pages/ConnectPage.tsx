@@ -138,7 +138,7 @@ export default function ConnectPage({ onConnected }: { onConnected: () => void }
         <form className="connect-card" onSubmit={submit}>
           <div className="chip blue" style={{ marginBottom: 13 }}><Sparkles size={12} /> 第一次使用</div>
           <h2>连接你的学习通</h2>
-          <p>登录凭据只加密保存在这台电脑上。登录成功后，之后的同步都在本机完成。</p>
+          <p>登录凭据只加密保存在本机。登录成功后，之后的同步都在本机完成。</p>
           <div className="tabs" role="tablist" aria-label="学习通登录方式" style={{ marginBottom: 15 }}>
             <button type="button" role="tab" aria-selected={mode === 'qr'} className={`tab ${mode === 'qr' ? 'active' : ''}`} onClick={() => setMode('qr')}><QrCode size={13} /> 扫码登录</button>
             <button type="button" role="tab" aria-selected={mode === 'password'} className={`tab ${mode === 'password' ? 'active' : ''}`} onClick={() => setMode('password')}><KeyRound size={13} /> 账号密码</button>

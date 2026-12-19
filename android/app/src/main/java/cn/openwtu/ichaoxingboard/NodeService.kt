@@ -400,6 +400,14 @@ class NodeService : Service() {
         releaseWakeLock()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
+        // 内嵌 Node 是 JNI 启动的本进程线程，stopService 只会销毁 Service，不会结束 Node 事件循环。
+        // 若进程继续存活，下次打开 App 会再次启动 Node（重复实例/端口被占）；Service 与后端同生命周期，
+        // 因此 Service 被明确销毁时直接结束本进程（START_STICKY 进程被杀后的重启不受影响）。
+        try {
+            android.os.Process.killProcess(android.os.Process.myPid())
+        } catch (_: Throwable) {
+            // ignore
+        }
     }
 
     companion object {

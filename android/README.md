@@ -77,9 +77,18 @@ android/app/build/outputs/apk/release/app-release.apk
 - 挂课播放期间 `NodeService` 同时持有 `PARTIAL_WAKE_LOCK` 与 `WifiLock`（避免锁屏/后台时 Wi-Fi 休眠导致缓冲卡住）；若未加入电池优化白名单，任务日志会提示“课序尚未被允许后台运行”。
 - 本地 API 固定 `http://127.0.0.1:8787`；WebView 不访问外部桌面地址。
 - 学习通登录/扫码页面在 WebView 内打开；站外链接交给系统浏览器。
-- 返回键：WebView 有历史时后退，否则弹出“刷新页面 / 退出应用”。
+- 返回键：WebView 有历史时后退，否则弹出“刷新页面 / 退出应用”。「退出应用」会停止 Foreground Service 并结束本进程，避免内嵌 Node 线程残留导致下次启动双实例/端口占用。
 - 后端加载失败时显示错误页与“重新连接”。
 - 数据目录 `filesDir/node-data` 应用升级保留；清除应用数据会删除 `study.db`、`vault.enc` 与主密钥。
+
+## 手机端与桌面端：一致点与注意点
+
+- **同一套功能代码**：学习通协议、AI 作答、章节测验（随机选项映射、真实交卷、自动重做）、讨论题回复、作业逐题/单题模板、考试、同步、缓存、队列都来自同一个 `server/`，前端也是同一份 `web/dist`；Android 壳只负责启动 Node、Foreground Service 与 WebView。
+- **数据各自独立**：桌面端用电脑的数据目录，APK 用 `filesDir/node-data`（含 `vault.enc` 登录态与 AI 配置、`study.db`）。装到手机后需要在手机端重新绑定学习通、在「设置 → AI 答题」重新填 DeepSeek Key 并打开自动提交（默认是只保存草稿），电脑端配置不会自动同步。
+- **登录**：手机上用「扫码登录」需另一台设备扫手机屏幕；也可以直接用「账号密码」或粘贴 Cookie。
+- **并发/兜底**：Android 默认视频并发 1、自动化并发 2；没有桌面 Chrome/Edge，视频在直连协议不适用/失败时走应用内后台隐藏 WebView，需要允许「后台运行（忽略电池优化）」和国产 ROM 的自启动/后台权限，并建议保持充电。
+- **通知**：Android 关闭 `notify-send`，站内通知、企业微信/Server酱/Qmsg/SMTP/Webhook 等通道照常可用；WebView 内浏览器系统通知不可靠。
+- **无法自动化的动作两端一致**：拍照/录音类作业（如段落翻译的拍照、朗读录音）与需要面部/设备限制的考试只能人工；Android 壳未申请相机/麦克风权限，也未实现 WebView 文件选择器。
 
 ## 已验证 / 未验证
 
@@ -113,7 +122,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.0.0` / versionCode `2`
+- versionName `2.0.1` / versionCode `3`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复）
 
 
 ## PR #2 视频桥安全与并发补充

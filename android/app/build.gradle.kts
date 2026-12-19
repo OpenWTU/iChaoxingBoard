@@ -18,8 +18,8 @@ android {
         applicationId = "cn.openwtu.ichaoxingboard"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.0.1"
         ndkVersion = "27.3.13750724"
         ndk {
             abiFilters += "arm64-v8a"
