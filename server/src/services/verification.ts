@@ -53,7 +53,7 @@ function toSession(row: any): VerificationSession {
     verifyUrl: String(row.verify_url || ''),
     unlockUrl: String(row.unlock_url || ''),
     imageUrl: String(row.image_url || ''),
-    kind: (String(row.kind || 'generic') as VerificationKind),
+    kind: ((String(row.kind || 'generic') === 'generic' && /processVerifyPng|verify_png/i.test(String(row.image_url || ''))) ? 'captcha' : String(row.kind || 'generic')) as VerificationKind,
     status: String(row.status || 'pending'),
     message: String(row.message || ''),
     attempts: Number(row.attempts || 0),
