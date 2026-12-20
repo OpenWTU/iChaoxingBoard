@@ -122,7 +122,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.0.1` / versionCode `3`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复）
+- versionName `2.0.2` / versionCode `4`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复；适配 Android 11 的 Chromium 83 WebView：flex gap 运行时回退、inset/color-mix/aspect-ratio CSS 回退、登录后同步完成自动刷新页面）
 
 
 ## PR #2 视频桥安全与并发补充

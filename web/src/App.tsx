@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import Layout from './components/Layout';
 import ConnectPage from './pages/ConnectPage';
@@ -112,6 +112,45 @@ export default function App() {
       setSyncing(false);
     }
   }, [bump, syncing, toast]);
+
+  // 首次登录/后台同步完成后主动刷新页面：此前首页不会感知同步结束，
+  // 新绑定账号后明明已有待办却一直显示“待办 0 / 任务清空”，要切换页面才恢复。
+  const lastSyncRef = useRef('');
+  useEffect(() => {
+    if (!account?.bound) return;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const status = await get<any>('/sync/status');
+        if (stopped) return;
+        const latest = status?.latest;
+        if (!latest || status.inFlight || latest.status === 'running' || !latest.finished_at) return;
+        const key = `${latest.id}:${latest.finished_at}:${latest.status}`;
+        const previous = lastSyncRef.current;
+        lastSyncRef.current = key;
+        if (previous && previous !== key) {
+          bump();
+        } else if (!previous) {
+          // 刚完成不久的同步（例如登录后的首次同步）也刷新一次，避免停留在旧快照。
+          const age = Date.now() - new Date(latest.finished_at).getTime();
+          if (Number.isFinite(age) && age >= 0 && age < 120_000) bump();
+        }
+      } catch {
+        /* 本地服务短暂不可用时静默重试 */
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => { void check(); }, 4000);
+    const onFocus = () => { void check(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [account?.bound, bump]);
 
   useEffect(() => {
     const onAuthRequired = (event: Event) => {
