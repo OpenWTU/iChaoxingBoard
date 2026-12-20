@@ -414,7 +414,7 @@ class NodeService : Service() {
         const val PORT = 8787
         const val ACTION_RETRY = "cn.openwtu.ichaoxingboard.action.RETRY_NODE"
         const val ACTION_STOP_VIDEO = "cn.openwtu.ichaoxingboard.action.STOP_VIDEO"
-        private const val MAX_CONCURRENT_VIDEOS = 2
+        private const val MAX_CONCURRENT_VIDEOS = 4
 
         /** 每个 NodeService 实例一个随机值，由 JNI 传给 Node，仅供 LocalApi 使用。 */
         @Volatile

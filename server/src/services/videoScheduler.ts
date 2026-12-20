@@ -1,4 +1,9 @@
 /** 视频任务的轻量并发与全局限速工具。 */
+import {
+  getAutomationConcurrency as getEffectiveAutomationConcurrency,
+  getVideoConcurrency as getEffectiveVideoConcurrency,
+  ratePauseRemainingMs,
+} from './rateControl.ts';
 
 export class VideoRateLimiter {
   private nextAt = 0;
@@ -29,9 +34,8 @@ export function getVideoRateLimiter(): VideoRateLimiter {
 }
 
 export function getVideoConcurrency(): number {
-  const fromEnv = Number(process.env.STUDY_VIDEO_CONCURRENCY);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) return Math.min(12, Math.floor(fromEnv));
-  return process.platform === 'android' || process.env.STUDY_ANDROID_SHELL === '1' ? 1 : 3;
+  // 桌面与 Android 共用同一套默认并发与自适应降档逻辑。
+  return getEffectiveVideoConcurrency();
 }
 
 /** 按最大并发跑完一组任务，保持结果顺序；单个 worker 抛错由调用方处理。 */
@@ -54,45 +58,68 @@ export async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T
 export class Semaphore {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
-  constructor(private readonly limit: number) {}
+  constructor(private readonly limit: number | (() => number)) {}
+
+  private currentLimit(): number {
+    const raw = typeof this.limit === 'function' ? this.limit() : this.limit;
+    const n = Math.floor(Number(raw));
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  }
 
   async acquire(): Promise<void> {
-    if (this.active < this.limit) { this.active++; return; }
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
+    for (;;) {
+      if (this.active < this.currentLimit()) { this.active++; return; }
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        // 限流降档期间排队的任务每秒重查一次，冷却恢复/上限调大后能自动补位。
+        const timer = setTimeout(() => {
+          const index = this.waiters.indexOf(wake);
+          if (index >= 0) this.waiters.splice(index, 1);
+          wake();
+        }, 1000);
+        this.waiters.push(wake);
+      });
+    }
   }
 
   release(): void {
-    const next = this.waiters.shift();
-    if (next) next();
-    else this.active = Math.max(0, this.active - 1);
+    this.active = Math.max(0, this.active - 1);
+    this.notify();
+  }
+
+  /** 上限调大或冷却结束时唤醒等待者重新检查名额（每个等待者会按当前上限自行抢位）。 */
+  notify(): void {
+    const waiters = this.waiters.splice(0);
+    for (const wake of waiters) wake();
   }
 }
 
 let sharedVideoSemaphore: Semaphore | null = null;
-let sharedSemaphoreLimit = -1;
 
 /** 全局视频并发信号量：所有 automation chapter worker 共享同一个上限。 */
 export function getGlobalVideoSemaphore(): Semaphore {
-  const limit = getVideoConcurrency();
-  if (!sharedVideoSemaphore || sharedSemaphoreLimit !== limit) {
-    sharedVideoSemaphore = new Semaphore(limit);
-    sharedSemaphoreLimit = limit;
-  }
+  if (!sharedVideoSemaphore) sharedVideoSemaphore = new Semaphore(() => getVideoConcurrency());
   return sharedVideoSemaphore;
 }
 
 /** 跨章节视频并发入口：任务可以同时等待，但真正的播放/上报由全局信号量限流。 */
 export async function mapVideoLimit<T, R>(items: T[], worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
   return Promise.all(items.map(async (item, index) => {
+    const pause = ratePauseRemainingMs();
+    if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
     const sem = getGlobalVideoSemaphore();
     await sem.acquire();
     try { return await worker(item, index); } finally { sem.release(); }
   }));
 }
 
-/** automation job 并发数；默认 2，可被 STUDY_AUTOMATION_CONCURRENCY 覆盖，最大 6。 */
+/** automation job 并发数；默认 4，可被 STUDY_AUTOMATION_CONCURRENCY 覆盖，最大 6；限流时自动降档。 */
 export function getAutomationConcurrency(): number {
-  const n = Number(process.env.STUDY_AUTOMATION_CONCURRENCY);
-  if (Number.isFinite(n) && n > 0) return Math.min(6, Math.max(1, Math.floor(n)));
-  return 2;
+  return getEffectiveAutomationConcurrency();
 }

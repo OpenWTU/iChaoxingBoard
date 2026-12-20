@@ -7,6 +7,7 @@ import {
   type ParsedCourse, type ChapterJob, type ParsedMobileTask, type TimetableLesson, type CourseRanking,
 } from './parsers.ts';
 import { isRetryableMethod, parseRetryAfter, retryDelayMs } from './retry.ts';
+import { noteRateLimit, ratePauseRemainingMs } from '../services/rateControl.ts';
 
 const AES_KEY = 'u2oh6Vu^HWe4_AES';
 const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -78,6 +79,9 @@ let verifyCooldownUntil = 0;
 async function paceRequest(minIntervalMs: number): Promise<void> {
   // minIntervalMs <= 0：验证码提交等紧急请求与测试，不排队。
   if (minIntervalMs <= 0) return;
+  // 触发限流/风控后暂停新的学习通请求，等冷却结束再继续，避免并发继续撞限流。
+  const pause = ratePauseRemainingMs();
+  if (pause > 0) await sleep(pause);
   const inCooldown = Date.now() < verifyCooldownUntil;
   const interval = Math.max(minIntervalMs, inCooldown ? 1800 : REQUEST_MIN_INTERVAL_MS);
   const now = Date.now();
@@ -423,6 +427,7 @@ export class ChaoxingClient {
       }
       if (res.status === 429 || res.status === 503) {
         const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'));
+        noteRateLimit(res.status === 429 ? '学习通限流（429）' : '学习通暂时不可用（503）', { retryAfterMs });
         throw new ChaoxingError(res.status === 429 ? '学习通限流（429），稍后自动重试' : '学习通暂时不可用（503），稍后自动重试', {
           status: res.status, code: res.status === 429 ? 'rate_limited' : 'temporarily_unavailable', retryAfterMs,
         });
@@ -442,6 +447,7 @@ export class ChaoxingClient {
         const verification = parseVerificationError(res.status, text, currentUrl);
         if (verification) {
           markVerifyCooldown();
+          noteRateLimit(`触发验证码/风控（${verification.kind}）`);
           console.log(`[chaoxing-verify] status=${res.status} kind=${verification.kind} url=${String(currentUrl).slice(0, 200)} msg=${verification.message.slice(0, 80)}`);
           throw verification;
         }

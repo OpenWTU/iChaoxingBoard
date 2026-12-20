@@ -1,7 +1,7 @@
 import { all, get, run, logActivity, resolveStaleAutomationJobs, resolveOlderManualJobs } from '../db.ts';
 import type { CourseRow, TaskRow } from '../types.ts';
 import { getChaoxingClient } from './session.ts';
-import { AuthError, ChaoxingClient, VerificationRequiredError, verificationKind, invalidateHttpResponseCache } from '../chaoxing/client.ts';
+import { AuthError, ChaoxingClient, ChaoxingError, VerificationRequiredError, verificationKind, invalidateHttpResponseCache } from '../chaoxing/client.ts';
 import type { ChapterJob, ParsedCourse } from '../chaoxing/parsers.ts';
 import { classifyQuestionType, cleanText, parseDeadline } from '../chaoxing/parsers.ts';
 import { decodeFontText } from '../chaoxing/fontDecoder.ts';
@@ -24,6 +24,7 @@ import { playVideoDirect } from './directVideo.ts';
 import { answerVideoQuiz } from './videoQuiz.ts';
 import { hasInteractiveVideoMetadata } from './videoPageRuntime.ts';
 import { getAutomationConcurrency, getVideoConcurrency, mapVideoLimit } from './videoScheduler.ts';
+import { noteRateLimit, isRatePaused } from './rateControl.ts';
 import { cancelAndroidVideosForJob, isAndroidShell, playVideoOnAndroid, type AndroidVideoResult } from './androidVideo.ts';
 import { processExam } from './exam.ts';
 import { createVerificationSession } from './verification.ts';
@@ -162,6 +163,7 @@ async function processVideo(client: ChaoxingClient, course: CourseRow, job: Chap
   }
   if (result.verification) {
     // 页面兜底落到风控/验证页不是失败：统一转成验证会话，弹窗完成后任务自动续跑。
+    noteRateLimit('视频页面触发验证/风控');
     throw new VerificationRequiredError(result.verification.message || '学习通要求完成安全验证，请在弹窗中完成验证', {
       verifyUrl: result.verification.verifyUrl,
       kind: (result.verification.kind as any) || verificationKind(`${result.verification.message} ${result.verification.verifyUrl}`, {}),
@@ -1256,6 +1258,18 @@ async function processQueuedJob(job: AutomationJob): Promise<void> {
         notifyInApp('warning', '需要完成验证码验证', `${job.title}：请在弹窗中输入学习通验证码，提交后任务会自动继续`, job.task_id, 'automation');
         return;
       }
+      const rateLimited = error instanceof ChaoxingError && (error.code === 'rate_limited' || error.code === 'temporarily_unavailable');
+      if (rateLimited) {
+        const attemptRow = get<{ attempts: number }>('SELECT attempts FROM automation_jobs WHERE id = ?', job.id);
+        if ((attemptRow?.attempts || 0) < 3) {
+          noteRateLimit('自动化任务遇到限流/繁忙', { retryAfterMs: error.retryAfterMs });
+          const delay = Math.max(3000, Math.min(60_000, error.retryAfterMs ?? 12_000));
+          run("UPDATE automation_jobs SET status = 'queued', message = ?, started_at = NULL, finished_at = NULL WHERE id = ?", '遇到限流，稍后自动重试', job.id);
+          appendLog(job.id, `遇到限流，已降低并发并将在 ${Math.round(delay / 1000)} 秒后重试`);
+          setTimeout(() => { kickAutomationWorker(); }, delay);
+          return;
+        }
+      }
       const awaiting = error instanceof AwaitingSubmit;
       const manual = error instanceof ManualRequired;
       const status = awaiting ? 'awaiting_submit' : manual ? 'manual_required' : 'failed';
@@ -1282,6 +1296,7 @@ async function processQueuedJob(job: AutomationJob): Promise<void> {
 }
 
 async function drainQueue(): Promise<void> {
+  if (isRatePaused()) return;
   const concurrency = getAutomationConcurrency();
   // 按活动 worker 数补位：之前用布尔 working 标志，只要还有一个任务在跑，新入队的任务
   // 就不会被空闲槽位接走（真机批量入队后只跑 1 个）。现在每个任务结束都会立刻补下一个。

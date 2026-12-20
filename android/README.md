@@ -86,7 +86,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - **同一套功能代码**：学习通协议、AI 作答、章节测验（随机选项映射、真实交卷、自动重做）、讨论题回复、作业逐题/单题模板、考试、同步、缓存、队列都来自同一个 `server/`，前端也是同一份 `web/dist`；Android 壳只负责启动 Node、Foreground Service 与 WebView。
 - **数据各自独立**：桌面端用电脑的数据目录，APK 用 `filesDir/node-data`（含 `vault.enc` 登录态与 AI 配置、`study.db`）。装到手机后需要在手机端重新绑定学习通、在「设置 → AI 答题」重新填 DeepSeek Key 并打开自动提交（默认是只保存草稿），电脑端配置不会自动同步。
 - **登录**：手机上用「扫码登录」需另一台设备扫手机屏幕；也可以直接用「账号密码」或粘贴 Cookie。
-- **并发/兜底**：Android 默认视频并发 1、自动化并发 2；没有桌面 Chrome/Edge，视频在直连协议不适用/失败时走应用内后台隐藏 WebView，需要允许「后台运行（忽略电池优化）」和国产 ROM 的自启动/后台权限，并建议保持充电。
+- **并发/兜底**：桌面与 Android 默认并发一致：自动化 4、视频 4（隐藏 WebView 正常上限 4，低电量 ≤15% 且未充电时降为 1）；没有桌面 Chrome/Edge，视频在直连协议不适用/失败时走应用内后台隐藏 WebView，需要允许「后台运行（忽略电池优化）」和国产 ROM 的自启动/后台权限，并建议保持充电。遇到学习通 429/503、验证码/风控时，Node 后端自动将自动化与视频并发减半并暂停新请求，冷却后逐步恢复；自动化任务遇到限流会自动重新排队重试（最多 3 次）。
 - **通知**：Android 关闭 `notify-send`，站内通知、企业微信/Server酱/Qmsg/SMTP/Webhook 等通道照常可用；WebView 内浏览器系统通知不可靠。
 - **无法自动化的动作两端一致**：拍照/录音类作业（如段落翻译的拍照、朗读录音）与需要面部/设备限制的考试只能人工；Android 壳未申请相机/麦克风权限，也未实现 WebView 文件选择器。
 
@@ -122,7 +122,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.0.2` / versionCode `4`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复；适配 Android 11 的 Chromium 83 WebView：flex gap 运行时回退、inset/color-mix/aspect-ratio CSS 回退、登录后同步完成自动刷新页面）
+- versionName `2.0.3` / versionCode `5`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复；适配 Android 11 的 Chromium 83 WebView：flex gap 运行时回退、inset/color-mix/aspect-ratio CSS 回退、登录后同步完成自动刷新页面；手机与桌面并发统一为自动化 4 / 视频 4，遇到 429/503/验证码自动降档暂停并逐步恢复，自动化任务限流自动重新排队重试）
 
 
 ## PR #2 视频桥安全与并发补充
@@ -138,7 +138,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - 视频中途弹题：注入脚本识别 `.ans-videoquiz`/`#videoquiz-submit`/`#videoquiz-continue`，原生通过 `/api/android/video/requests/:id/quiz` 请求 Node AI 答案后回填；无答案时以 `manual` 结果转人工，不盲选。反爬/验证码/滑块/人脸核验不再转人工，而是回传验证地址给 Node，走统一验证弹窗并自动续跑。
 - 发现阶段原生驱动：挂课脚本的 `window.__studyVideoTick` 在注入时即挂载，原生每 1.2 秒调用一次，负责找 iframe / 等 video / 切分页（`notfound`）/ 开始播放；不再依赖后台会被冻结的 `setTimeout`，解决了章节页“教材(0 个 iframe)”卡住不切到 `num=1` 视频页的问题。
 - 验证页识别：隐藏 WebView 的页面 URL 命中 `antispiderShowVerify`/`processVerify`/`verifyCode`/`captcha` 时，原生侧直接回传验证结果；页面内的验证提示由注入脚本以 `verification` 事件上报。加载失败/HTTP 错误/播放器未启动会在任务日志里记录诊断信息。
-- 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 2）。
+- 后台保护：捕获真实可见性并在真实后台且无弹题时拦截 `pause()`；低电量（<=15% 且非充电）时隐藏 WebView 并发自动降为 1（正常上限 4，与后端视频并发默认一致）。
 - 环境伪装：隐藏播放 WebView 与安全验证 WebView 使用桌面 Chrome UA，并注入 `study-browser-fingerprint.js`，统一 navigator/screen/WebGL/时区等页面指纹；验证页由应用内新 WebView 打开并注入当前 Cookie。
 - 验证页跳转保护：主 WebView 拦截所有 Chaoxing 验证地址，不让它直接打开验证页（主 WebView 没有 Node Cookie，会 404），而是转交带 Cookie 的原生验证 WebView；前端 `window.open` 也会带上 `study_verification_id` 供原生侧识别。
 - 输入法：主 WebView 设置为可聚焦并 `requestFocus()`，Activity 使用 `windowSoftInputMode="adjustResize"`；验证码输入框不使用 `autoFocus`，点击输入框会正常弹出软键盘。
