@@ -227,6 +227,46 @@ class UpdateSystemTest {
         assertTrue(store.loadPointer().blacklistedVersions.contains("1.0.1"))
     }
 
+    @Test
+    fun runtimePointerNullFieldsAndLegacyNullStringsSelfHeal() {
+        val filesDir = tempFolder.newFolder("null-pointer-files")
+        val store = RuntimeStore(filesDir)
+        store.savePointer(RuntimePointer(activeVersion = "1.0.0", seedVersion = "1.0.0"))
+        val loaded = store.loadPointer()
+        assertNull(loaded.previousVersion)
+        assertNull(loaded.trialVersion)
+        assertNull(loaded.trialBackupDir)
+        assertNull(loaded.lastRollbackReason)
+        assertTrue(loaded.blacklistedVersions.isEmpty())
+
+        // 模拟 Android org.json 把 JSONObject.NULL 用 optString 读成字面量 "null" 后回写出来的旧 pointer.json。
+        store.pointerFile.writeText(
+            """
+            {
+              "activeVersion": "1.0.0",
+              "previousVersion": "null",
+              "seedVersion": "1.0.0",
+              "seedShellVersionCode": 8,
+              "stagedVersion": "null",
+              "trialVersion": "null",
+              "trialPreviousVersion": "null",
+              "trialBackupDir": "null",
+              "blacklistedVersions": ["null"],
+              "lastRollbackReason": "运行时 null 上次启动未通过健康检查，已自动回滚"
+            }
+            """.trimIndent(),
+        )
+        val healed = RuntimeStore(filesDir).loadPointer()
+        assertEquals("1.0.0", healed.activeVersion)
+        assertNull(healed.previousVersion)
+        assertNull(healed.stagedVersion)
+        assertNull(healed.trialVersion)
+        assertNull(healed.trialPreviousVersion)
+        assertNull(healed.trialBackupDir)
+        assertNull(healed.lastRollbackReason)
+        assertTrue(healed.blacklistedVersions.isEmpty())
+    }
+
     private fun writeValidRuntimeFiles(dir: File) {
         File(dir, "main.js").writeText("console.log('ok');")
         File(dir, "data").mkdirs()

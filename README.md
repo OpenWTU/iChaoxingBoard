@@ -129,7 +129,7 @@ npm run android:apk
 
 构建需要 JDK 17、Android SDK 34、Build-Tools 34.0.0、NDK `27.3.13750724`、CMake `3.22.1`、Gradle 8.7；首次构建需联网下载 Node 24 移动运行时。详见 [android/README.md](./android/README.md)。
 
-**自动更新（2.2.0+）**：Android 壳与业务运行时分离，APK 只内置 seed 基线；应用通过 Ed25519 签名的静态清单 / GitHub Releases 双通道检查稳定版运行时包，默认 Wi-Fi 自动下载并在下次冷启动切换，健康检查失败自动回滚到上一版或 seed，不覆盖 `node-data`。壳 APK 更新或壳版本不满足运行时的 `minShellVersionCode` 时，仍需用户确认安装新 APK。详见 [docs/UPDATE_SYSTEM.md](./docs/UPDATE_SYSTEM.md)。
+**自动更新（2.2.1+）**：Android 壳与业务运行时分离，APK 只内置 seed 基线；应用通过 Ed25519 签名的静态清单 / GitHub Releases 双通道检查稳定版运行时包，默认 Wi-Fi 自动下载并在下次冷启动切换，健康检查失败自动回滚到上一版或 seed，不覆盖 `node-data`。壳 APK 更新或壳版本不满足运行时的 `minShellVersionCode` 时，仍需用户确认安装新 APK。详见 [docs/UPDATE_SYSTEM.md](./docs/UPDATE_SYSTEM.md)。
 
 **首次使用请允许后台运行**：打开后若系统尚未允许“忽略电池优化”，会弹窗提示点「去授权」并选择「允许」；小米/华为/OPPO/vivo 等机型建议再点「自启动设置」，把课序设为允许自启动和后台活动。否则切到其他应用或锁屏后，系统可能限制联网/播放导致挂课中断。返回键菜单里的「后台保活设置」可随时重新打开该引导。
 

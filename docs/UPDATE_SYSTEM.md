@@ -1,4 +1,4 @@
-# 壳与运行时分离及自动更新系统（2.2.0+）
+# 壳与运行时分离及自动更新系统（2.2.1+）
 
 Android 壳（Kotlin/WebView/Node 运行时）与业务运行时包（`main.js` + `web/` + 字体表）分离。日常功能、协议和界面修复通过 GitHub 稳定版签名运行时包自动更新；只有壳原生能力、权限或 `apiLevel` 变化时才需要安装新 APK。
 
@@ -27,7 +27,7 @@ filesDir/
 - 运行时 manifest 声明：
   - `minShellVersionCode` / `minShellVersionName`：高于当前壳版本时客户端拒绝安装并提示先升级壳；
   - `apiLevel`：必须等于壳 `UpdateConfig.SUPPORTED_API_LEVEL`（当前 `1`）。
-- 壳版本 `2.2.0` / versionCode `8`，`SUPPORTED_API_LEVEL = 1`。
+- 壳版本 `2.2.1` / versionCode `9`，`SUPPORTED_API_LEVEL = 1`。
 
 ## 3. 签名与清单格式
 
@@ -68,10 +68,10 @@ filesDir/
   "channel": "stable",
   "keyId": "prod-2026-12",
   "app": {
-    "version": "2.2.0",
-    "versionCode": 8,
+    "version": "2.2.1",
+    "versionCode": 9,
     "build": "abc123",
-    "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.0/kexu-shell-2.2.0.apk",
+    "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.1/kexu-shell-2.2.1.apk",
     "size": 41118517,
     "sha256": "<64位 hex>",
     "publishedAt": "2026-12-21T00:00:00Z",
@@ -148,6 +148,17 @@ npm run android:node                  # 生成含 runtime-meta.json 的 seed
 node --check scripts/*.mjs
 cd android && gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon
 ```
+
+### x86_64 KVM 模拟器测试构建（不改变正式 arm64 发布）
+
+```bash
+STUDY_ANDROID_ABIS=x86_64 npm run android:runtime
+cd android && gradle -PSTUDY_ANDROID_ABIS=x86_64 :app:testDebugUnitTest :app:assembleRelease --no-daemon
+```
+
+- 默认 `STUDY_ANDROID_ABIS=arm64-v8a` 仍为唯一正式发布 ABI；`x86_64` 仅用于 KVM Android 模拟器回归。
+- `scripts/prepare-android-node-runtime.sh` 会从 nodejs-mobile 发布包复制对应 ABI 的 `libnode.so`，并保留同一份 Node 头文件。
+- 模拟器测试包仅用于本地验证，不能与官方 arm64 发布 APK 混淆；壳 APK 自升级在 x86_64 模拟器上需额外提供 x86_64 测试 APK。
 
 - 当前 Android JVM 测试 6 项：Ed25519 Tink 验签、Node 签名→Tink 验签跨语言测试向量、manifest/SemVer/HTTPS 校验、GitHub Release 筛选、ZIP 路径穿越/解压、RuntimeStore 切换备份回滚。
 - APK 需要设置 `ANDROID_HOME`、JDK 17；签名使用 `android/local-signing/` 或 CI Secrets。

@@ -64,21 +64,28 @@ class RuntimeStore(private val filesDir: File) {
             val arr = json.optJSONArray("blacklistedVersions")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
+                    if (arr.isNull(i)) continue
                     val v = arr.optString(i, "").trim()
-                    if (v.isNotEmpty()) blacklist.add(v)
+                    // Android org.json 对 JSONObject.NULL 调 optString 会得到字面量 "null"，需过滤并自愈旧指针。
+                    if (v.isNotEmpty() && v != "null") blacklist.add(v)
                 }
+            }
+            fun nullableString(key: String): String? {
+                if (!json.has(key) || json.isNull(key)) return null
+                return json.optString(key, "").trim().ifBlank { null }?.takeUnless { it == "null" }
             }
             RuntimePointer(
                 activeVersion = json.optString("activeVersion", UpdateConfig.SEED_RUNTIME_VERSION).ifBlank { UpdateConfig.SEED_RUNTIME_VERSION },
-                previousVersion = json.optString("previousVersion", "").ifBlank { null },
+                previousVersion = nullableString("previousVersion"),
                 seedVersion = json.optString("seedVersion", UpdateConfig.SEED_RUNTIME_VERSION).ifBlank { UpdateConfig.SEED_RUNTIME_VERSION },
                 seedShellVersionCode = json.optLong("seedShellVersionCode", 0L),
-                stagedVersion = json.optString("stagedVersion", "").ifBlank { null },
-                trialVersion = json.optString("trialVersion", "").ifBlank { null },
-                trialPreviousVersion = json.optString("trialPreviousVersion", "").ifBlank { null },
-                trialBackupDir = json.optString("trialBackupDir", "").ifBlank { null },
+                stagedVersion = nullableString("stagedVersion"),
+                trialVersion = nullableString("trialVersion"),
+                trialPreviousVersion = nullableString("trialPreviousVersion"),
+                trialBackupDir = nullableString("trialBackupDir"),
                 blacklistedVersions = blacklist,
-                lastRollbackReason = json.optString("lastRollbackReason", "").ifBlank { null },
+                // 同时清理旧版 Android org.json 把 trialVersion=JSONObject.NULL 读成 "null" 时生成的伪回滚原因。
+                lastRollbackReason = nullableString("lastRollbackReason")?.takeUnless { it.contains("运行时 null") },
             )
         } catch (_: Throwable) {
             RuntimePointer()

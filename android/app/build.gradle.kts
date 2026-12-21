@@ -23,6 +23,19 @@ fun resolveUpdateConfig(propName: String, envName: String, defaultValue: String)
 // 生产更新验签公钥（仅公钥；私钥保存在本机 ~/.config/kexu-update-keys 与 GitHub Actions Secret 中）
 val defaultPublicKeys = "prod-2026-12:9rl1Uqd3hg9+c4JqoBxLY2jTJnZExyp78XvIjUgrmkg="
 
+// 默认仅正式版 arm64-v8a；x86_64 仅供 KVM 模拟器测试：-PSTUDY_ANDROID_ABIS=arm64-v8a,x86_64
+val studyAndroidAbis = ((project.findProperty("STUDY_ANDROID_ABIS") as? String)
+    ?: System.getenv("STUDY_ANDROID_ABIS")
+    ?: "arm64-v8a")
+    .split(',', ' ')
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .distinct()
+val supportedAndroidAbis = setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+require(studyAndroidAbis.isNotEmpty() && studyAndroidAbis.all { it in supportedAndroidAbis }) {
+    "STUDY_ANDROID_ABIS 仅支持：${supportedAndroidAbis.joinToString(",")}，当前：$studyAndroidAbis"
+}
+
 val updateRuntimeManifestUrl = resolveUpdateConfig(
     "UPDATE_RUNTIME_MANIFEST_URL",
     "UPDATE_RUNTIME_MANIFEST_URL",
@@ -61,11 +74,11 @@ android {
         applicationId = "cn.openwtu.ichaoxingboard"
         minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.2.0"
+        versionCode = 9
+        versionName = "2.2.1"
         ndkVersion = "27.3.13750724"
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters.addAll(studyAndroidAbis)
         }
         externalNativeBuild {
             cmake {
