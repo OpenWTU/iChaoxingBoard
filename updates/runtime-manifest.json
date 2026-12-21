@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "keyId": "prod-2026-12",
+  "runtime": {
+    "version": "1.0.1",
+    "versionCode": 1000001,
+    "build": "64ef3551",
+    "minShellVersionCode": 8,
+    "minShellVersionName": "2.2.0",
+    "apiLevel": 1,
+    "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/runtime-v1.0.1/kexu-runtime-1.0.1.zip",
+    "size": 2231015,
+    "sha256": "6668eef93370eb9aaf8b98f8154c92616485eac1d91b7962b0f1562caaa627e9",
+    "publishedAt": "2026-12-21T05:16:50.688Z",
+    "notes": [
+      "常规功能优化与问题修复"
+    ],
+    "dbSchema": 1
+  }
+}
