@@ -3,13 +3,13 @@
   "channel": "stable",
   "keyId": "prod-2026-12",
   "app": {
-    "version": "2.2.0",
-    "versionCode": 8,
-    "build": "2d3d4054",
-    "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.0/kexu-shell-2.2.0.apk",
-    "size": 41118517,
-    "sha256": "c1845b0a1721414fd78540533549b9c25c66f9e01795659d1830904e8ae22dbe",
-    "publishedAt": "2026-12-21T05:25:18.974Z",
+    "version": "2.2.1",
+    "versionCode": 9,
+    "build": "c91ecb3a",
+    "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.1/kexu-shell-2.2.1.apk",
+    "size": 41118685,
+    "sha256": "a96b86b0ced155d1952c0093781ac34b178adf27c81f7ff74a2811dfe17f601b",
+    "publishedAt": "2026-12-21T05:51:57.564Z",
     "notes": [
       "Android 壳层更新"
     ]
