@@ -72,7 +72,7 @@ filesDir/
     "versionCode": 8,
     "build": "abc123",
     "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.0/kexu-shell-2.2.0.apk",
-    "size": 41118513,
+    "size": 41118517,
     "sha256": "<64位 hex>",
     "publishedAt": "2026-12-21T00:00:00Z",
     "notes": ["壳更新说明"]
@@ -133,7 +133,7 @@ npm run update:keygen -- --key-id prod-2026-01 --out ./tmp-update-keys
    - `UPDATE_SIGNING_KEY_ID`：与公钥映射一致的 keyId；
    - `UPDATE_PUBLIC_KEYS`：`keyId:base64Raw32BytePubKey`，多把用逗号分隔（编译壳时通过 Gradle `-PUPDATE_PUBLIC_KEYS=...` 注入）；
    - Android 签名：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
-3. 仓库自带的 `dev-2026:...` 只是占位开发公钥，仓库中没有其私钥，也不能用于生产；必须用你自己的 `UPDATE_PUBLIC_KEYS` 构建壳，否则客户端会拒绝所有生产签名清单。
+3. 仓库默认内置公钥为 `prod-2026-12:9rl1Uqd3hg9+c4JqoBxLY2jTJnZExyp78XvIjUgrmkg=`（仅公钥，已写入 `android/app/build.gradle.kts`）；对应私钥不在仓库中，需由维护者离线保存并只配置到 GitHub Actions Secret `UPDATE_SIGNING_PRIVATE_KEY`。更换密钥时通过 `-PUPDATE_PUBLIC_KEYS=...` 或仓库 Secret `UPDATE_PUBLIC_KEYS` 覆盖。
 4. 轮换密钥：把新公钥同时加入 `UPDATE_PUBLIC_KEYS` 后先发一个壳版本；再用新 `keyId`/私钥发布运行时清单。旧公钥保留到足够多用户完成壳升级。
 5. 发布：
    - `runtime-v1.0.1` 标签 → `.github/workflows/release-runtime.yml`：`npm ci && npm run check`，`scripts/build-runtime-release.mjs` 生成 `kexu-runtime-<ver>.zip`、`runtime-manifest.json`、`.sig`，创建 stable Release 并推送 `updates/runtime-manifest.json(.sig)` 到 `gh-pages`。

@@ -52,7 +52,7 @@
 
 ### 3.1 密钥管理与轮换
 
-- 仓库 `android/app/build.gradle.kts` 中的 `defaultDevPublicKeys`（`dev-2026:...`）**仅用于本地开发与测试**，仓库与 APK 中**绝不包含任何生产私钥**。
+- 仓库 `android/app/build.gradle.kts` 的默认验签公钥为 `prod-2026-12:9rl1Uqd3hg9+c4JqoBxLY2jTJnZExyp78XvIjUgrmkg=`（仅公钥）；对应生产私钥保存在本机配置目录与 GitHub Actions Secret，仓库与 APK 中**不包含任何生产私钥**。
 - 生产环境部署前，在本地安全环境运行：
   ```bash
   npm run update:keygen -- --key-id prod-2026-01
@@ -108,6 +108,6 @@
   - `npm run check`：服务端+前端类型检查通过，**108/108** 单元测试通过，Vite Web 构建通过；
   - 脚本 `node --check` 全部通过；运行时包 dry-run（`--skip-build --sign`）生成 `kexu-runtime-<ver>.zip`、manifest、`.sig`，Node 验签通过且 ZIP 校验正常；
   - Android Gradle：`:app:testDebugUnitTest` **6/6**，`:app:assembleRelease` 成功；
-  - APK：`versionName 2.2.0 / versionCode 8`，`apksigner` v2 校验通过，大小 `41,118,513` 字节，SHA-256 `ce506d786f631938f7b4f7a905ecf40715622753afc759431088467c06a72ae1`；
+  - APK：`versionName 2.2.0 / versionCode 8`，`apksigner` v2 校验通过，大小 `41,118,517` 字节，SHA-256 `5268c455f7d86af699778464570fb97a2d549a5cc3bca32e51f1ef34a9c9a8fd`；
   - 打包后的 Android `main.js` 冒烟启动通过：`/api/health` 返回 `runtimeVersion=1.0.0 / runtimeBuild=seed / apiLevel=1`，`/api/runtime/status` 字段正常，`/api/settings` 正常，首页可加载；当前无 ADB 真机连接，未做真机安装与真实 GitHub Release/Pages 发布验证。
 - 运维文档补充见 `docs/UPDATE_SYSTEM.md`，Android README 与主 README 已同步 2.2.0 版本和更新入口。

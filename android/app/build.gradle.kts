@@ -20,8 +20,8 @@ fun resolveUpdateConfig(propName: String, envName: String, defaultValue: String)
     return defaultValue
 }
 
-// 仅用于本地开发/测试验签的默认公钥（非生产密钥！生产发布请在 CI Secrets 中通过 UPDATE_PUBLIC_KEYS 覆盖）
-val defaultDevPublicKeys = "dev-2026:vZ8WeLowT4dv+F0ga1Omcw0OjTMDt0DlpqtQx7Qgggs="
+// 生产更新验签公钥（仅公钥；私钥保存在本机 ~/.config/kexu-update-keys 与 GitHub Actions Secret 中）
+val defaultPublicKeys = "prod-2026-12:9rl1Uqd3hg9+c4JqoBxLY2jTJnZExyp78XvIjUgrmkg="
 
 val updateRuntimeManifestUrl = resolveUpdateConfig(
     "UPDATE_RUNTIME_MANIFEST_URL",
@@ -41,7 +41,7 @@ val updateGithubReleasesUrl = resolveUpdateConfig(
 val updatePublicKeys = resolveUpdateConfig(
     "UPDATE_PUBLIC_KEYS",
     "UPDATE_PUBLIC_KEYS",
-    defaultDevPublicKeys,
+    defaultPublicKeys,
 )
 
 fun quoteBuildConfigString(value: String): String {
