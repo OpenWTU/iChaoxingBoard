@@ -27,7 +27,7 @@ filesDir/
 - 运行时 manifest 声明：
   - `minShellVersionCode` / `minShellVersionName`：高于当前壳版本时客户端拒绝安装并提示先升级壳；
   - `apiLevel`：必须等于壳 `UpdateConfig.SUPPORTED_API_LEVEL`（当前 `1`）。
-- 壳版本 `2.2.1` / versionCode `9`，`SUPPORTED_API_LEVEL = 1`。
+- 壳版本 `2.2.1` / versionCode `9`，`SUPPORTED_API_LEVEL = 1`；`2.2.1` 修复了 Android `org.json` 将 `pointer.json` 中 JSON null 读成字符串 `"null"` 导致误判 trial/回滚的问题，替代有缺陷的 `2.2.0`。
 
 ## 3. 签名与清单格式
 
@@ -72,7 +72,7 @@ filesDir/
     "versionCode": 9,
     "build": "abc123",
     "url": "https://github.com/OpenWTU/iChaoxingBoard/releases/download/app-v2.2.1/kexu-shell-2.2.1.apk",
-    "size": 41118517,
+    "size": 41118685,
     "sha256": "<64位 hex>",
     "publishedAt": "2026-12-21T00:00:00Z",
     "notes": ["壳更新说明"]

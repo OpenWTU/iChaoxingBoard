@@ -121,3 +121,16 @@
 - **Android 壳 v2.2.0**：首次发布因 CI runner 未先准备 nodejs-mobile `libnode.so` 在 CMake 阶段失败；已在 `release-shell.yml` 增加 `npm run android:runtime` 步骤（提交 `2d3d405`）并重跑成功。Release 附件 `kexu-shell-2.2.0.apk`、`app-manifest.json`、`app-manifest.json.sig` 已发布；静态清单验签通过，APK SHA-256 与清单一致 (`c1845b0a1721414fd78540533549b9c25c66f9e01795659d1830904e8ae22dbe`，41,118,517 字节)。
 - 官方 CI APK 与本地重建 APK 使用同一 Android 签名证书（证书 SHA-256 `3b31bcfa209ac4c75298a3f2e8c9b6948b710a9f3f1f801179379eb2388f24b4`），版本均为 `2.2.0 / versionCode 8`，APK 内已内置生产验签公钥 `prod-2026-12`。
 - 生产 Ed25519 私钥仅保存在本机 `~/.config/kexu-update-keys/prod-2026-12.private.pkcs8.b64` 与 GitHub Actions Secret；仓库中只有公钥。`/tmp/kexu-secrets` 临时目录仅在配置 Secret 期间使用，完成后清理。
+
+
+## KVM x86_64 模拟器实测与 2.2.1 修复（2026-12-21）
+
+- 环境：本机 `/dev/kvm` 可读写，Android Emulator 37.3.10，AVD `cp35`（Android 15 / API 35 / x86_64 / default 镜像）。使用 `STUDY_ANDROID_ABIS=x86_64 npm run android:runtime` 与 `gradle -PSTUDY_ANDROID_ABIS=x86_64 :app:testDebugUnitTest :app:assembleRelease` 构建 x86_64 测试 APK；脚本现支持 `STUDY_ANDROID_ABIS` 多 ABI，默认正式构建仍只有 `arm64-v8a`。
+- **发现并修复严重缺陷**：在 Android 运行时首次实测发现 `org.json` 的 `JSONObject.optString()` 会把 `JSONObject.NULL` 读成字面量字符串 `"null"`，`RuntimeStore.loadPointer()` 因此把 `trialVersion=null` 误判为版本 `"null"`，每次启动误触发回滚、写入黑色 `"null"` 与虚假的 `lastRollbackReason`。已在 `RuntimeStore.loadPointer()` 用 `has()/isNull()` 正确区分空值并自愈旧指针里的字面量 `"null"` / 黑名单 `"null"` /伪回滚原因；新增 JVM 回归测试 `runtimePointerNullFieldsAndLegacyNullStringsSelfHeal`。
+- 模拟器实测（最终修复版 x86_64 测试 APK 2.2.1/9，`/home/test19124/桌面/课序-2.2.1-x86_64-test.apk`）：
+  1. 清数据首启：seed `1.0.0`（`runtimeBuild=seed`）启动，`/api/health` 200；自动检查 GitHub Pages 并下载验签 `runtime-v1.0.1`，`pointer.json` 为 `activeVersion=1.0.0, stagedVersion=1.0.1`，无虚假回滚原因/黑名单；下载目录为空（临时 zip 清理）。
+  2. `am force-stop` 后冷启动：自动切到 `activeVersion=1.0.1`，`build=64ef3551`；切换前生成 `runtime-backups/1.0.0-*`（`study.db`/`-wal`/`-shm`）；`trialVersion=1.0.1` 期间 `/api/health` 已返回 `runtimeVersion=1.0.1, runtimeBuild=64ef3551`，约 10 秒后 `trialVersion/trialPreviousVersion/trialBackupDir` 清空，版本列表包含 `1.0.0` 与 `1.0.1`，WebView 页面可加载。
+  3. 自动回滚注入：复制 `1.0.1` 为 `1.0.3`，`main.js` 改为 `process.exit(1)`，指针 staged=`1.0.3`，冷启动后自动回滚：`activeVersion=1.0.1`，`blacklistedVersions=["1.0.3"]`，`lastRollbackReason` 正确记录，`runtime-backups/1.0.1-*` 生成，`/api/health` 恢复返回 `runtimeVersion=1.0.1, runtimeBuild=64ef3551`。
+- **版本调整**：`app-v2.2.0` 已发布包因该 JSON null 缺陷标记为历史版本，发布 **v2.2.1 / versionCode 9**（`app-v2.2.1`）；GitHub Actions **Release Android Shell APK #2 成功**，静态 `app-manifest.json` 已更新为 2.2.1/9 并通过 Ed25519 验签。
+- 官方 CI APK（`app-v2.2.1`）：`kexu-shell-2.2.1.apk`，大小 `41,118,685` 字节，SHA-256 `a96b86b0ced155d1952c0093781ac34b178adf27c81f7ff74a2811dfe17f601b`，`arm64-v8a`，v2 签名校验通过，证书 SHA-256 `3b31bcfa209ac4c75298a3f2e8c9b6948b710a9f3f1f801179379eb2388f24b4`（与本地签名一致），内置生产公钥 `prod-2026-12`。
+- 验证统计：`npm run check` 108/108；Android JVM 测试 **7/7**（含 JSON null 自愈与 Node→Tink 跨语言向量）；Gradle Release 实编通过；x86_64 正式测试 APK、arm64 正式 CI APK 均构建成功。当前无真机连接，未进行 arm64 真机安装/视频挂课测试；x86_64 测试 APK 仅用于模拟器回归，不用于正式分发。
