@@ -8,30 +8,34 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.net.wifi.WifiManager
 import android.os.PowerManager
-import android.webkit.CookieManager
 import android.system.Os
 import android.util.Log
+import android.webkit.CookieManager
+import cn.openwtu.ichaoxingboard.update.AppRestartReceiver
+import cn.openwtu.ichaoxingboard.update.BootSelection
+import cn.openwtu.ichaoxingboard.update.RuntimeStore
+import cn.openwtu.ichaoxingboard.update.UpdateConfig
+import cn.openwtu.ichaoxingboard.update.UpdateManager
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 前台服务：把同一份 Node 后端复制到应用私有目录并在本地 127.0.0.1:8787 运行，
+ * 前台服务：按 `current -> previous -> seed` 从 `filesDir/runtime/versions/` 启动本机 Node 后端（127.0.0.1:8787），
+ * 业务数据目录 `filesDir/node-data` 在所有运行时版本间共享且升级不覆盖；
  * 同时轮询后端的视频挂课请求，用应用内隐藏 WebView 在后台完成真实播放（无悬浮窗、免额外权限）。
- * 这样手机端和桌面端共享一套 server/ 与 web/ 代码，Android 只是兼容壳。
  */
 class NodeService : Service() {
     private val started = AtomicBoolean(false)
@@ -115,6 +119,7 @@ class NodeService : Service() {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
+            @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
         val text = if (videoPercent != null) {
@@ -206,7 +211,6 @@ class NodeService : Service() {
             if (bound) {
                 unboundPolls = 0
                 lastAccountKey = key
-                // 明确切换到另一个账号时立即停止旧播放并清理 Cookie。
                 if (previous != null && previous != key && previous.isNotBlank()) {
                     mainHandler.post {
                         cancelActiveVideo()
@@ -215,8 +219,6 @@ class NodeService : Service() {
                 }
                 return
             }
-            // 账号接口可能因后台同步/瞬时校验失败短暂返回未绑定，连续 3 次确认后再清理，
-            // 避免隐藏 WebView 正在播放时被误判掉登录、清掉 Cookie 并弹回登录页。
             unboundPolls++
             if (previous == null) {
                 lastAccountKey = key
@@ -322,7 +324,6 @@ class NodeService : Service() {
         } catch (_: Throwable) {
             // 获取 WakeLock 失败时仍尝试播放。
         }
-        // 同时持有 WifiLock，避免锁屏/后台时 Wi-Fi 休眠导致视频缓冲卡住。
         try {
             val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -357,49 +358,150 @@ class NodeService : Service() {
     }
 
     private fun startNodeBackend() {
-        val projectDir = File(filesDir, "nodejs-project")
         val dataDir = File(filesDir, "node-data").apply { mkdirs() }
+        val runtimeStore = RuntimeStore(filesDir)
+        val updateManager = UpdateManager.getInstance(this)
+        var bootSelection: BootSelection? = null
         try {
-            Log.i(TAG, "copying node project assets to ${projectDir.absolutePath}")
-            projectDir.deleteRecursively()
-            copyAssetFolder("nodejs-project", projectDir)
-            val mainJs = File(projectDir, "main.js")
-            if (!mainJs.exists()) throw IllegalStateException("main.js 未打包进 APK")
+            try {
+                runtimeStore.ensureSeedInstalled(assets, UpdateConfig.shellVersionCode)
+            } catch (seedError: Throwable) {
+                // seed 刷新失败（例如磁盘瞬时不足）不应阻止已有可用运行时启动；若全部不可用，下面会给出明确错误。
+                Log.w(TAG, "seed runtime install/refresh failed, trying existing runtimes", seedError)
+            }
+            val boot = runtimeStore.prepareBootRuntime(dataDir)
+            bootSelection = boot
+            activeRuntimeVersion = boot.runtime.version
+            activeRuntimeBuild = boot.runtime.build
+            updateManager.onBootSelection(boot)
+
+            val runtimeDir = boot.runtime.dir
+            val mainJs = File(runtimeDir, "main.js")
+            if (!mainJs.isFile) throw IllegalStateException("运行时 ${boot.runtime.version} 缺少 main.js")
 
             Os.setenv("STUDY_DATA_DIR", dataDir.absolutePath, true)
-            Os.setenv("STUDY_WEB_DIST", File(projectDir, "web").absolutePath, true)
+            Os.setenv("STUDY_WEB_DIST", File(runtimeDir, "web").absolutePath, true)
+            Os.setenv("STUDY_RUNTIME_VERSION", boot.runtime.version, true)
+            Os.setenv("STUDY_RUNTIME_BUILD", boot.runtime.build, true)
+            Os.setenv("STUDY_RUNTIME_API_LEVEL", boot.runtime.apiLevel.toString(), true)
             Os.setenv("HOME", dataDir.absolutePath, true)
             Os.setenv("TMPDIR", cacheDir.absolutePath, true)
             Os.setenv("HOST", "127.0.0.1", true)
             Os.setenv("PORT", PORT.toString(), true)
-            Os.setenv("NODE_PATH", projectDir.absolutePath, true)
+            Os.setenv("NODE_PATH", runtimeDir.absolutePath, true)
             Os.setenv("DESKTOP_NOTIFY", "0", true)
             Os.setenv("STUDY_ANDROID_SHELL", "1", true)
             Os.setenv("STUDY_ANDROID_BRIDGE_TOKEN", bridgeToken, true)
 
-            Log.i(TAG, "starting embedded Node backend on 127.0.0.1:$PORT")
+            if (boot.isTrial) {
+                startTrialHealthMonitor(runtimeStore, updateManager, dataDir, boot.runtime.version)
+            }
+
+            Log.i(
+                TAG,
+                "starting embedded Node backend runtime=${boot.runtime.version} (${boot.runtime.build}) trial=${boot.isTrial} dir=${runtimeDir.absolutePath}",
+            )
             val code = NodeRunner.startNodeWithArguments(arrayOf("node", mainJs.absolutePath))
             Log.i(TAG, "embedded Node exited with code $code")
+            if (boot.isTrial && !destroyed) {
+                triggerTrialRollbackAndRestart(
+                    runtimeStore,
+                    updateManager,
+                    dataDir,
+                    boot.runtime.version,
+                    "试运行版本 v${boot.runtime.version} 异常退出（退出码 $code），已自动回滚",
+                )
+            }
             if (code != 0) throw IllegalStateException("Node 后端异常退出（退出码 $code）")
         } catch (error: Throwable) {
             state = STATE_FAILED
             lastError = error.message ?: "Node 后端启动失败"
+            val boot = bootSelection
+            if (boot != null && boot.isTrial && !destroyed) {
+                triggerTrialRollbackAndRestart(
+                    runtimeStore,
+                    updateManager,
+                    dataDir,
+                    boot.runtime.version,
+                    "试运行版本 v${boot.runtime.version} 启动异常：${error.message ?: "未知错误"}",
+                )
+            }
             throw error
         }
     }
 
-    private fun copyAssetFolder(assetPath: String, target: File) {
-        val children = assets.list(assetPath).orEmpty()
-        if (children.isEmpty()) {
-            target.parentFile?.mkdirs()
-            assets.open(assetPath).use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output) }
+    /**
+     * 试运行健康检查监控线程：
+     * 在 `TRIAL_HEALTH_TIMEOUT_MS`（15s）内轮询 `/api/runtime/status`，
+     * 确认 HTTP 200 且返回的 `runtimeVersion` 与新版本一致后标记为 HEALTHY；
+     * 若超时未就绪则回滚到 previous/seed、恢复数据库备份、将坏版本拉黑并触发干净重启。
+     */
+    private fun startTrialHealthMonitor(
+        runtimeStore: RuntimeStore,
+        updateManager: UpdateManager,
+        dataDir: File,
+        expectedVersion: String,
+    ) {
+        Thread({
+            val deadline = System.currentTimeMillis() + UpdateConfig.TRIAL_HEALTH_TIMEOUT_MS
+            var healthy = false
+            var healthySince = 0L
+            while (!destroyed && System.currentTimeMillis() < deadline) {
+                val body = LocalApi.get("/api/runtime/status", 1200)
+                var matched = false
+                if (body != null) {
+                    try {
+                        val json = JSONObject(body)
+                        matched = json.optString("runtimeVersion", "") == expectedVersion
+                    } catch (_: Throwable) {
+                        matched = false
+                    }
+                }
+                if (matched) {
+                    val now = System.currentTimeMillis()
+                    if (healthySince == 0L) healthySince = now
+                    if (now - healthySince >= UpdateConfig.TRIAL_HEALTH_STABLE_MS) {
+                        healthy = true
+                        break
+                    }
+                } else {
+                    // 中途失去健康状态需重新累计稳定时长
+                    healthySince = 0L
+                }
+                try {
+                    Thread.sleep(UpdateConfig.TRIAL_HEALTH_POLL_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
             }
-            return
-        }
-        target.mkdirs()
-        for (child in children) {
-            copyAssetFolder("$assetPath/$child", File(target, child))
+            if (destroyed) return@Thread
+            if (healthy) {
+                Log.i(TAG, "trial runtime v$expectedVersion passed health check")
+                runtimeStore.markTrialHealthy(expectedVersion)
+                updateManager.onTrialHealthConfirmed(expectedVersion)
+            } else {
+                triggerTrialRollbackAndRestart(
+                    runtimeStore,
+                    updateManager,
+                    dataDir,
+                    expectedVersion,
+                    "新运行时 v$expectedVersion 未通过健康检查（30 秒内需连续稳定 10 秒），已自动回滚",
+                )
+            }
+        }, "runtime-trial-health").apply { isDaemon = true }.start()
+    }
+
+    private fun triggerTrialRollbackAndRestart(
+        runtimeStore: RuntimeStore,
+        updateManager: UpdateManager,
+        dataDir: File,
+        failedVersion: String,
+        reason: String,
+    ) {
+        if (runtimeStore.rollbackTrial(dataDir, reason)) {
+            Log.e(TAG, "rolling back failed runtime v$failedVersion: $reason")
+            updateManager.onTrialRolledBack(failedVersion, reason)
+            AppRestartReceiver.scheduleCleanRestart(this, 600L)
         }
     }
 
@@ -414,9 +516,6 @@ class NodeService : Service() {
         releaseWakeLock()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
-        // 内嵌 Node 是 JNI 启动的本进程线程，stopService 只会销毁 Service，不会结束 Node 事件循环。
-        // 若进程继续存活，下次打开 App 会再次启动 Node（重复实例/端口被占）；Service 与后端同生命周期，
-        // 因此 Service 被明确销毁时直接结束本进程（START_STICKY 进程被杀后的重启不受影响）。
         try {
             android.os.Process.killProcess(android.os.Process.myPid())
         } catch (_: Throwable) {
@@ -442,6 +541,12 @@ class NodeService : Service() {
             private set
 
         @Volatile var lastError: String? = null
+            private set
+
+        @Volatile var activeRuntimeVersion: String = UpdateConfig.SEED_RUNTIME_VERSION
+            private set
+
+        @Volatile var activeRuntimeBuild: String = UpdateConfig.SEED_RUNTIME_BUILD
             private set
 
         private const val TAG = "ChaoxingNode"

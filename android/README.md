@@ -14,7 +14,8 @@ Android 端不是第二套业务实现，而是桌面代码的兼容壳：
 | --- | --- |
 | `scripts/build-android-node.mjs` | esbuild 把 `server/src/index.ts` 打包为 `assets/nodejs-project/main.js`，并复制 `web/dist` 与字体映射表 |
 | `scripts/prepare-android-node-runtime.sh` | 下载 `fogtape/nodejs-mobile` v24.22.1-0 **full** 运行时（lite 不含 `node:sqlite`），提取 arm64 `libnode.so` 与头文件 |
-| `NodeService.kt` | Android 14+ `specialUse` 前台服务；复制 assets 到 `filesDir`，注入环境变量，启动 Node 线程；后台轮询挂课请求并用隐藏 WebView 播放 |
+| `NodeService.kt` | Android 14+ `specialUse` 前台服务；按 `RuntimeStore` 指针（active → previous → seed）启动运行在 `filesDir/runtime/versions/` 的 Node 后端，不再每次覆盖 assets；试运行健康检查失败自动回滚；后台轮询挂课请求并用隐藏 WebView 播放 |
+| `update/` | 运行时/壳自动更新：Ed25519 验签（Tink）、HTTPS 清单与 GitHub Release 双通道、安全解压、原子切换、DB 备份回滚、PackageInstaller 壳安装、`StudyUpdate` JS 桥 |
 | `NodeRunner.kt` + `cpp/native-lib.cpp` | JNI 调用 `node::Start` |
 | `MainActivity.kt` | 等待 `/api/health` 就绪后加载全屏 WebView |
 | `VideoBackgroundPlayer.kt` + `assets/study-video-player.js` | 后台隐藏 WebView 挂课：不挂载窗口、无悬浮窗，注入 Cookie 打开学习通章节页，触发页面播放器真实播放并回传进度/结果 |
@@ -33,6 +34,8 @@ Android 端不是第二套业务实现，而是桌面代码的兼容壳：
 `dataSync` 类型的在前台服务在 Android 15 上有累计时长限制，长时间跑本机后端会被系统中断。因此改用 `foregroundServiceType="specialUse"` 并声明 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`，同时开启 `largeHeap` 给 Node + WebView 更多内存。
 
 ## 构建
+
+> 运行时包与壳自动更新（2.2.0+）见 [docs/UPDATE_SYSTEM.md](../docs/UPDATE_SYSTEM.md)。
 
 环境要求：
 
@@ -122,7 +125,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.1.0` / versionCode `7`（2026-12-21 合并开源生态升级 v2：Host 隔离 CookieJar 并持久化主机会话、2026 `/mooc-ans/job/*` 协议与多标签页章节探测、外部题库 TikuAdapter/言溪/自定义适配与四级答题级联、备用 AI 故障转移、字体反混淆/复合字形、GBK 视频弹题、activeSort 1–9 签到分类、Bark/Telegram 通知与新设置项；保留 2.0.4 的全量审计安全修复、WebView 83 兼容、并发 4/4 与限流自适应降档，并补强 IPv6 SSRF 拦截与 Host Cookie 导出）
+- versionName `2.2.0` / versionCode `8`（2026-12-21 壳与运行时分离 + 自动更新系统：内置 seed 运行时 1.0.0、Ed25519（Tink）签名清单、静态 Pages + GitHub Releases API 双通道、Wi-Fi 自动下载/下次冷启动切换、30 秒内连续 10 秒健康检查失败自动回滚并恢复 DB 备份、冻结数据库迁移前快照；壳 APK 需用户确认的系统安装；此前合并开源生态升级 v2：Host 隔离 CookieJar 并持久化主机会话、2026 `/mooc-ans/job/*` 协议与多标签页章节探测、外部题库 TikuAdapter/言溪/自定义适配与四级答题级联、备用 AI 故障转移、字体反混淆/复合字形、GBK 视频弹题、activeSort 1–9 签到分类、Bark/Telegram 通知与新设置项；保留 2.0.4 的全量审计安全修复、WebView 83 兼容、并发 4/4 与限流自适应降档，并补强 IPv6 SSRF 拦截与 Host Cookie 导出）
 
 
 ## PR #2 视频桥安全与并发补充

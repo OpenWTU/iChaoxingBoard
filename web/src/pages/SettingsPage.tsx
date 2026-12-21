@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../components/ui';
-import { LoaderCircle, Plus, Save, Send, Trash2 } from 'lucide-react';
+import { Download, LoaderCircle, Plus, RefreshCw, RotateCcw, Save, Send, ShieldCheck, Trash2 } from 'lucide-react';
 import { get, patch, post, put } from '../api';
 import { useApp } from '../context';
-import type { PlannerSettings, SettingsData } from '../types';
+import type { PlannerSettings, RuntimeStatusData, SettingsData, StudyUpdateState } from '../types';
 import { formatDate } from '../utils';
 
 const TABS = [
@@ -12,12 +12,20 @@ const TABS = [
   { key: 'planner', label: '自动排程' },
   { key: 'ai', label: 'AI 答题' },
   { key: 'notify', label: '通知与提醒' },
+  { key: 'update', label: '应用与更新' },
 ];
 
 const DAY_NAMES: Record<string, string> = { '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五', '6': '周六', '0': '周日' };
 const DAY_ORDER = ['1', '2', '3', '4', '5', '6', '0'];
 
 interface PlannerResponse { settings: PlannerSettings; meta: any; blocks: any[]; unscheduled: any[]; }
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export default function SettingsPage() {
   const { bump, toast, syncNow, syncing } = useApp();
@@ -30,6 +38,12 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState('');
   const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState('');
+
+  // update & runtime state
+  const hasNativeUpdate = typeof window !== 'undefined' && Boolean(window.StudyUpdate);
+  const [updateState, setUpdateState] = useState<StudyUpdateState | null>(null);
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusData | null>(null);
+  const [needsInstallPerm, setNeedsInstallPerm] = useState(false);
 
   // account relogin
   const [loginUser, setLoginUser] = useState('');
@@ -56,6 +70,22 @@ export default function SettingsPage() {
     email: { enabled: false, host: '', port: 465, secure: true, user: '', pass: '', to: '' },
     hasWecomWebhook: false, hasServerChanKey: false, hasQmsgKey: false, hasWebhook: false, hasBarkUrl: false, hasTelegramBot: false,
   });
+
+  const refreshUpdateState = useCallback(() => {
+    if (typeof window !== 'undefined' && window.StudyUpdate) {
+      try {
+        const raw = window.StudyUpdate.getState();
+        const parsed = JSON.parse(raw) as StudyUpdateState;
+        if (parsed && parsed.shell && parsed.runtime) {
+          setUpdateState(parsed);
+          if (parsed.shell.canRequestPackageInstalls) setNeedsInstallPerm(false);
+        }
+      } catch {
+        // ignore bridge parse errors
+      }
+    }
+    void get<RuntimeStatusData>('/runtime/status').then(setRuntimeStatus).catch(() => {});
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -99,6 +129,13 @@ export default function SettingsPage() {
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (tab !== 'update') return;
+    refreshUpdateState();
+    const timer = window.setInterval(refreshUpdateState, 1500);
+    return () => window.clearInterval(timer);
+  }, [tab, refreshUpdateState]);
 
   const switchTab = (key: string) => {
     setTab(key);
@@ -147,7 +184,6 @@ export default function SettingsPage() {
       toast('AI 答题设置已保存', 'success'); bump(); await load();
     } catch (e) { toast((e as Error).message, 'error'); } finally { setSaving(''); }
   };
-
 
   const saveTiku = async () => {
     setSaving('tiku');
@@ -223,6 +259,66 @@ export default function SettingsPage() {
     setPlanner({ ...planner, days: { ...planner.days, [dow]: planner.days[dow].filter((_, i) => i !== index) } });
   };
 
+  const handleCheckUpdate = () => {
+    if (!window.StudyUpdate) return;
+    window.StudyUpdate.checkNow();
+    toast('已开始检查更新…', 'info');
+    setTimeout(refreshUpdateState, 400);
+  };
+
+  const handleDownloadRuntime = () => {
+    if (!window.StudyUpdate) return;
+    window.StudyUpdate.downloadNow();
+    toast('已开始下载运行时更新…', 'info');
+    setTimeout(refreshUpdateState, 400);
+  };
+
+  const handleApplyRuntime = () => {
+    if (!window.StudyUpdate) return;
+    try {
+      const res = JSON.parse(window.StudyUpdate.applyNow());
+      toast(res.message || (res.ok ? '正在重启生效…' : '当前无法切换'), res.ok ? 'success' : 'error');
+    } catch {
+      toast('触发重启失败', 'error');
+    }
+    setTimeout(refreshUpdateState, 400);
+  };
+
+  const handleDownloadShell = () => {
+    if (!window.StudyUpdate) return;
+    window.StudyUpdate.downloadShellUpdate();
+    toast('已开始下载新版安装包…', 'info');
+    setTimeout(refreshUpdateState, 400);
+  };
+
+  const handleInstallShell = () => {
+    if (!window.StudyUpdate) return;
+    try {
+      const res = JSON.parse(window.StudyUpdate.installShellUpdate());
+      if (res.needsPermission) setNeedsInstallPerm(true);
+      toast(res.message || (res.ok ? '已打开系统安装确认页' : '安装未能启动'), res.ok ? 'info' : 'error');
+    } catch {
+      toast('调起系统安装器失败', 'error');
+    }
+    setTimeout(refreshUpdateState, 400);
+  };
+
+  const handleOpenInstallPermission = () => {
+    if (!window.StudyUpdate) return;
+    window.StudyUpdate.openInstallPermissionSettings();
+  };
+
+  const handleToggleUpdatePref = (autoCheck: boolean, wifiOnly: boolean) => {
+    if (!window.StudyUpdate) return;
+    try {
+      const updated = JSON.parse(window.StudyUpdate.setPreferences(autoCheck, wifiOnly)) as StudyUpdateState;
+      setUpdateState(updated);
+      toast('更新偏好已保存', 'success');
+    } catch {
+      toast('保存更新偏好失败', 'error');
+    }
+  };
+
   if (loading || !settings || !planner) {
     return <div className="page"><div className="loading-page"><LoaderCircle className="spin" size={22} /><span>正在读取设置…</span></div></div>;
   }
@@ -232,7 +328,7 @@ export default function SettingsPage() {
       <PageHeader
         eyebrow="偏好"
         title="设置"
-        description="所有凭据只保存在本机加密保险库中；从这里控制同步频率、可用时间、AI 答题与提醒通道。"
+        description="所有凭据只保存在本机加密保险库中；从这里控制同步频率、可用时间、AI 答题、提醒通道与应用更新。"
       />
       {message && <div className="inline-error">{message}</div>}
       <div className="settings-layout">
@@ -432,6 +528,182 @@ export default function SettingsPage() {
                 <div className="field"><label htmlFor="webhook">通用 Webhook</label><input id="webhook" className="input" value={notify.webhook} onChange={(e) => setNotify({ ...notify, webhook: e.target.value })} placeholder={notify.hasWebhook ? '已保存，留空保持不变' : 'https://...'} /></div>
               </div>
               <button className="btn btn-primary btn-sm" onClick={() => void saveNotify()} disabled={saving === 'notify'}><Save size={14} /> {saving === 'notify' ? '保存中…' : '保存通知与提醒设置'}</button>
+            </div>
+          )}
+
+          {tab === 'update' && (
+            <div className="settings-panel">
+              <h2>应用与更新</h2>
+              <p>业务运行时与 Android 壳分离管理：常规功能、协议与界面修复通过签名运行时包热更新，仅在原生壳层变更时才需升级 APK。</p>
+
+              {!hasNativeUpdate ? (
+                <div className="settings-section">
+                  <h3>当前运行环境</h3>
+                  <div className="channel-list">
+                    <div className="channel-row">
+                      <div>
+                        <div className="channel-name">业务运行时 v{runtimeStatus ? runtimeStatus.runtimeVersion : '1.0.0'}</div>
+                        <div className="channel-desc">
+                          构建标识：{runtimeStatus ? runtimeStatus.runtimeBuild : 'dev'} · API 级别：{runtimeStatus ? runtimeStatus.apiLevel : 1}
+                        </div>
+                      </div>
+                      <span className="chip ghost">桌面 / Web</span>
+                    </div>
+                  </div>
+                  <div className="info-banner" style={{ marginBottom: 0 }}>
+                    <span>当前为桌面或浏览器环境，客户端自动更新仅在 Android 壳内启用。</span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="settings-section">
+                    <h3>版本信息</h3>
+                    <div className="channel-list">
+                      <div className="channel-row">
+                        <div>
+                          <div className="channel-name">Android 壳 v{updateState ? updateState.shell.version : '2.2.0'}</div>
+                          <div className="channel-desc">
+                            壳版本号：{updateState ? updateState.shell.versionCode : 8} · 支持运行时 API 级别：{updateState ? updateState.shell.supportedApiLevel : 1}
+                          </div>
+                        </div>
+                        <span className="chip green">已安装</span>
+                      </div>
+                      <div className="channel-row">
+                        <div>
+                          <div className="channel-name">业务运行时 v{updateState ? updateState.runtime.activeVersion : (runtimeStatus ? runtimeStatus.runtimeVersion : '1.0.0')}</div>
+                          <div className="channel-desc">
+                            构建：{updateState ? updateState.runtime.activeBuild : 'seed'}
+                            {updateState && updateState.runtime.stagedVersion ? ` · 待切换：v${updateState.runtime.stagedVersion}` : ''}
+                            {updateState && updateState.lastCheckTime > 0 ? ` · 上次检查：${formatDate(new Date(updateState.lastCheckTime).toISOString(), 'M月D日 HH:mm')}` : ''}
+                          </div>
+                        </div>
+                        <span className={`chip ${updateState && updateState.state === 'STAGED' ? 'green' : 'ghost'}`}>
+                          {updateState ? updateState.state : 'IDLE'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {updateState && updateState.statusMessage && (
+                      <div className="hint" style={{ marginTop: 8 }}>
+                        <ShieldCheck size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
+                        {updateState.statusMessage}
+                        {updateState.lastCheckChannel ? `（通道：${updateState.lastCheckChannel === 'static' ? '静态清单' : 'GitHub Releases'}）` : ''}
+                      </div>
+                    )}
+
+                    {updateState && updateState.runtime.lastRollbackReason && (
+                      <div className="inline-error" style={{ marginTop: 8 }}>
+                        {updateState.runtime.lastRollbackReason}
+                      </div>
+                    )}
+
+                    {updateState && (updateState.state === 'DOWNLOADING' || updateState.state === 'VERIFYING' || updateState.state === 'STAGING') && (
+                      <div className="hint" style={{ marginTop: 8 }}>
+                        进度：{updateState.downloadProgress}%（正在执行下载、Ed25519/SHA-256 校验与安全解压）
+                      </div>
+                    )}
+
+                    <div className="field-row" style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={handleCheckUpdate}
+                        disabled={Boolean(updateState && (updateState.state === 'CHECKING' || updateState.state === 'DOWNLOADING'))}
+                      >
+                        <RefreshCw size={14} /> {updateState && updateState.state === 'CHECKING' ? '检查中…' : '检查更新'}
+                      </button>
+
+                      {updateState && updateState.state === 'UPDATE_AVAILABLE' && !updateState.requiresShellUpgradeForRuntime && (
+                        <button type="button" className="btn btn-primary btn-sm" onClick={handleDownloadRuntime}>
+                          <Download size={14} /> 立即下载运行时
+                        </button>
+                      )}
+
+                      {updateState && updateState.runtime.stagedVersion && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handleApplyRuntime}
+                          disabled={Boolean(updateState.busy)}
+                        >
+                          <RotateCcw size={14} /> {updateState.busy ? '后台任务忙碌，稍后重启' : `立即重启切换到 v${updateState.runtime.stagedVersion}`}
+                        </button>
+                      )}
+                    </div>
+
+                    {updateState && updateState.runtime.availableUpdate && updateState.runtime.availableUpdate.notes.length > 0 && (
+                      <div className="drawer-note" style={{ marginTop: 10 }}>
+                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                          新运行时 v{updateState.runtime.availableUpdate.version}（{formatBytes(updateState.runtime.availableUpdate.size)}）
+                        </div>
+                        {updateState.runtime.availableUpdate.notes.map((line, idx) => (
+                          <div key={idx}>• {line}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {updateState && updateState.shell.availableUpdate && (
+                    <div className="settings-section">
+                      <h3>发现新版 Android 壳安装包</h3>
+                      <div className="drawer-note">
+                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                          v{updateState.shell.availableUpdate.version}（{formatBytes(updateState.shell.availableUpdate.size)}）
+                        </div>
+                        {updateState.shell.availableUpdate.notes.map((line, idx) => (
+                          <div key={idx}>• {line}</div>
+                        ))}
+                      </div>
+                      {updateState.shell.error && <div className="inline-error" style={{ marginTop: 8 }}>{updateState.shell.error}</div>}
+                      {updateState.shell.updateState === 'DOWNLOADING' && (
+                        <div className="hint" style={{ marginTop: 8 }}>APK 下载进度：{updateState.shell.downloadProgress}%</div>
+                      )}
+                      <div className="field-row" style={{ marginTop: 10 }}>
+                        {updateState.shell.updateState !== 'READY_TO_INSTALL' ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={handleDownloadShell}
+                            disabled={updateState.shell.updateState === 'DOWNLOADING' || updateState.shell.updateState === 'VERIFYING'}
+                          >
+                            <Download size={14} /> {updateState.shell.updateState === 'DOWNLOADING' ? '下载中…' : '下载新版安装包'}
+                          </button>
+                        ) : (
+                          <button type="button" className="btn btn-primary btn-sm" onClick={handleInstallShell}>
+                            <ShieldCheck size={14} /> 校验并安装新版壳（需系统确认）
+                          </button>
+                        )}
+                        {(needsInstallPerm || !updateState.shell.canRequestPackageInstalls) && (
+                          <button type="button" className="btn btn-soft btn-sm" onClick={handleOpenInstallPermission}>
+                            授予安装未知应用权限
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="settings-section">
+                    <h3>更新策略</h3>
+                    <label className="check-line">
+                      <input
+                        type="checkbox"
+                        checked={updateState ? updateState.autoCheckEnabled : true}
+                        onChange={(e) => handleToggleUpdatePref(e.target.checked, updateState ? updateState.wifiOnlyDownload : true)}
+                      />
+                      启动时自动检查更新（每 24 小时最多一次，不阻塞首页）
+                    </label>
+                    <label className="check-line">
+                      <input
+                        type="checkbox"
+                        checked={updateState ? updateState.wifiOnlyDownload : true}
+                        onChange={(e) => handleToggleUpdatePref(updateState ? updateState.autoCheckEnabled : true, e.target.checked)}
+                      />
+                      仅在 Wi-Fi（非计费网络）下自动下载运行时包
+                    </label>
+                    <div className="hint">新运行时下载并验签解压完成后默认在下次冷启动生效，不会中断正在进行的挂课或验证。</div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

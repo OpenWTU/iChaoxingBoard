@@ -30,6 +30,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import cn.openwtu.ichaoxingboard.update.ShellApkInstaller
+import cn.openwtu.ichaoxingboard.update.UpdateManager
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,6 +46,8 @@ class MainActivity : Activity() {
     private var retryButton: Button? = null
     @Volatile
     private var destroyed = false
+    @Volatile
+    private var currentMainUrl: String = ""
     private var verifyDialog: AlertDialog? = null
     private var keepAlivePrompted = false
     private var waitingKeepAliveResult = false
@@ -303,6 +307,21 @@ class MainActivity : Activity() {
         }
         view.webChromeClient = WebChromeClient()
         view.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                currentMainUrl = url.orEmpty()
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                currentMainUrl = url.orEmpty()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                currentMainUrl = url.orEmpty()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val host = uri.host.orEmpty()
@@ -338,12 +357,33 @@ class MainActivity : Activity() {
         }
         view.setDownloadListener(DownloadListener { url, _, _, _, _ -> openExternal(Uri.parse(url)) })
         view.addJavascriptInterface(NativeBridge(), "StudyNative")
+        view.addJavascriptInterface(UpdateBridge(), "StudyUpdate")
         view.isFocusable = true
         view.isFocusableInTouchMode = true
         setContentView(view)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         view.requestFocus()
+        currentMainUrl = "$baseUrl/"
         view.loadUrl("$baseUrl/")
+        // 首次启动不阻塞首页，前端可用后异步检查一次更新（24h 节流）。
+        UpdateManager.getInstance(this).scheduleStartupCheck()
+    }
+
+    /** 严格解析 scheme/host/port，避免 `http://127.0.0.1:8787@evil`、端口前缀等绕过。 */
+    private fun isTrustedMainUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return try {
+            val uri = Uri.parse(url)
+            uri.scheme == "http" &&
+                (uri.host == "127.0.0.1" || uri.host == "localhost") &&
+                uri.port == NodeService.PORT
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isTrustedMainOrigin(): Boolean {
+        return isTrustedMainUrl(currentMainUrl)
     }
 
     /** 前端验证弹窗调用：在应用内新 WebView 中打开学习通验证页（滑块/人脸/二次验证等）。 */
@@ -352,9 +392,80 @@ class MainActivity : Activity() {
         fun openVerification(url: String, id: String) {
             runOnUiThread {
                 val current = webView?.url.orEmpty()
-                if (!current.startsWith(baseUrl)) return@runOnUiThread
+                if (!isTrustedMainUrl(current)) return@runOnUiThread
                 showVerificationDialog(url, id)
             }
+        }
+    }
+
+    /**
+     * 仅注入主 WebView 的更新桥接接口；每个方法都校验主 WebView 当前位于 `http://127.0.0.1:8787`。
+     */
+    inner class UpdateBridge {
+        private fun unauthorized(): String =
+            JSONObject().put("ok", false).put("error", "unauthorized origin").toString()
+
+        @JavascriptInterface
+        fun getState(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            return UpdateManager.getInstance(this@MainActivity).getStateJson()
+        }
+
+        @JavascriptInterface
+        fun checkNow(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            UpdateManager.getInstance(this@MainActivity).checkForUpdates(manual = true)
+            return JSONObject().put("ok", true).toString()
+        }
+
+        @JavascriptInterface
+        fun downloadNow(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            val started = UpdateManager.getInstance(this@MainActivity).downloadRuntimeNow()
+            return JSONObject().put("ok", started).toString()
+        }
+
+        @JavascriptInterface
+        fun applyNow(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            return UpdateManager.getInstance(this@MainActivity).applyStagedNow().toString()
+        }
+
+        @JavascriptInterface
+        fun downloadShellUpdate(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            val started = UpdateManager.getInstance(this@MainActivity).downloadShellUpdate()
+            return JSONObject().put("ok", started).toString()
+        }
+
+        @JavascriptInterface
+        fun installShellUpdate(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            return UpdateManager.getInstance(this@MainActivity).installShellUpdate().toString()
+        }
+
+        @JavascriptInterface
+        fun openInstallPermissionSettings(): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            runOnUiThread {
+                val current = webView?.url.orEmpty()
+                if (!isTrustedMainUrl(current)) return@runOnUiThread
+                try {
+                    startActivity(ShellApkInstaller.buildUnknownSourcesSettingsIntent(this@MainActivity))
+                } catch (_: Throwable) {
+                    openAppDetails()
+                }
+            }
+            return JSONObject().put("ok", true).toString()
+        }
+
+        @JavascriptInterface
+        fun setPreferences(autoCheck: Boolean, wifiOnly: Boolean): String {
+            if (!isTrustedMainOrigin()) return unauthorized()
+            val mgr = UpdateManager.getInstance(this@MainActivity)
+            mgr.autoCheckEnabled = autoCheck
+            mgr.wifiOnlyDownload = wifiOnly
+            return mgr.getStateJson()
         }
     }
 
@@ -545,6 +656,7 @@ class MainActivity : Activity() {
         webView = null
         if (view != null) {
             try { view.removeJavascriptInterface("StudyNative") } catch (_: Throwable) { /* ignore */ }
+            try { view.removeJavascriptInterface("StudyUpdate") } catch (_: Throwable) { /* ignore */ }
             try { view.stopLoading() } catch (_: Throwable) { /* ignore */ }
             try { view.loadUrl("about:blank") } catch (_: Throwable) { /* ignore */ }
             try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Throwable) { /* ignore */ }

@@ -26,6 +26,9 @@
     "android:node": "node scripts/build-android-node.mjs",
     "android:runtime": "bash scripts/prepare-android-node-runtime.sh",
     "android:apk": "bash scripts/build-android-shell.sh",
+    "update:keygen": "node scripts/generate-update-keypair.mjs",
+    "update:sign": "node scripts/sign-update.mjs",
+    "update:build-runtime": "node scripts/build-runtime-release.mjs",
     "clean": "rm -rf web/dist coverage *.tsbuildinfo"
   },
   "devDependencies": {

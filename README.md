@@ -129,6 +129,8 @@ npm run android:apk
 
 构建需要 JDK 17、Android SDK 34、Build-Tools 34.0.0、NDK `27.3.13750724`、CMake `3.22.1`、Gradle 8.7；首次构建需联网下载 Node 24 移动运行时。详见 [android/README.md](./android/README.md)。
 
+**自动更新（2.2.0+）**：Android 壳与业务运行时分离，APK 只内置 seed 基线；应用通过 Ed25519 签名的静态清单 / GitHub Releases 双通道检查稳定版运行时包，默认 Wi-Fi 自动下载并在下次冷启动切换，健康检查失败自动回滚到上一版或 seed，不覆盖 `node-data`。壳 APK 更新或壳版本不满足运行时的 `minShellVersionCode` 时，仍需用户确认安装新 APK。详见 [docs/UPDATE_SYSTEM.md](./docs/UPDATE_SYSTEM.md)。
+
 **首次使用请允许后台运行**：打开后若系统尚未允许“忽略电池优化”，会弹窗提示点「去授权」并选择「允许」；小米/华为/OPPO/vivo 等机型建议再点「自启动设置」，把课序设为允许自启动和后台活动。否则切到其他应用或锁屏后，系统可能限制联网/播放导致挂课中断。返回键菜单里的「后台保活设置」可随时重新打开该引导。
 
 ## 命令
@@ -144,6 +146,9 @@ npm run android:apk
 | `npm run android:node` | 打包 Node 后端与前端资源到 Android assets |
 | `npm run android:runtime` | 下载并准备 nodejs-mobile 运行时 |
 | `npm run android:apk` | 一键构建 Android Release APK |
+| `npm run update:keygen` | 生成 Ed25519 更新签名密钥对（输出私钥仅用于 CI Secret，勿提交） |
+| `npm run update:sign` | 对更新 manifest 生成/校验 detached Ed25519 签名 |
+| `npm run update:build-runtime` | 构建并打包 Android 业务运行时 zip 与 manifest |
 
 ## 结构
 
@@ -300,6 +305,7 @@ npm run check
 | [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) | 环境变量、部署与备份 |
 | [docs/RESPONSIVE_AUDIT.md](./docs/RESPONSIVE_AUDIT.md) | 320/375/768/1280 响应式验收记录 |
 | [android/README.md](./android/README.md) | Android 壳构建与运行说明 |
+| [docs/UPDATE_SYSTEM.md](./docs/UPDATE_SYSTEM.md) | Android 壳/运行时分离、Ed25519 签名清单、自动更新与回滚、CI 发布 |
 
 ## 许可与致谢
 

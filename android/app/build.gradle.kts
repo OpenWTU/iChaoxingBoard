@@ -12,16 +12,57 @@ val signingProps = Properties().apply {
 val hasReleaseSigning = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
     .all { !signingProps.getProperty(it).isNullOrBlank() }
 
+fun resolveUpdateConfig(propName: String, envName: String, defaultValue: String): String {
+    val fromGradle = (project.findProperty(propName) as? String)?.trim()
+    if (!fromGradle.isNullOrEmpty()) return fromGradle
+    val fromEnv = System.getenv(envName)?.trim()
+    if (!fromEnv.isNullOrEmpty()) return fromEnv
+    return defaultValue
+}
+
+// 仅用于本地开发/测试验签的默认公钥（非生产密钥！生产发布请在 CI Secrets 中通过 UPDATE_PUBLIC_KEYS 覆盖）
+val defaultDevPublicKeys = "dev-2026:vZ8WeLowT4dv+F0ga1Omcw0OjTMDt0DlpqtQx7Qgggs="
+
+val updateRuntimeManifestUrl = resolveUpdateConfig(
+    "UPDATE_RUNTIME_MANIFEST_URL",
+    "UPDATE_RUNTIME_MANIFEST_URL",
+    "https://openwtu.github.io/iChaoxingBoard/updates/runtime-manifest.json",
+)
+val updateAppManifestUrl = resolveUpdateConfig(
+    "UPDATE_APP_MANIFEST_URL",
+    "UPDATE_APP_MANIFEST_URL",
+    "https://openwtu.github.io/iChaoxingBoard/updates/app-manifest.json",
+)
+val updateGithubReleasesUrl = resolveUpdateConfig(
+    "UPDATE_GITHUB_RELEASES_URL",
+    "UPDATE_GITHUB_RELEASES_URL",
+    "https://api.github.com/repos/OpenWTU/iChaoxingBoard/releases?per_page=30",
+)
+val updatePublicKeys = resolveUpdateConfig(
+    "UPDATE_PUBLIC_KEYS",
+    "UPDATE_PUBLIC_KEYS",
+    defaultDevPublicKeys,
+)
+
+fun quoteBuildConfigString(value: String): String {
+    val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
+}
+
 android {
     namespace = "cn.openwtu.ichaoxingboard"
     compileSdk = 34
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "cn.openwtu.ichaoxingboard"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.1.0"
+        versionCode = 8
+        versionName = "2.2.0"
         ndkVersion = "27.3.13750724"
         ndk {
             abiFilters += "arm64-v8a"
@@ -32,6 +73,10 @@ android {
                 cppFlags += "-std=c++20"
             }
         }
+        buildConfigField("String", "UPDATE_RUNTIME_MANIFEST_URL", quoteBuildConfigString(updateRuntimeManifestUrl))
+        buildConfigField("String", "UPDATE_APP_MANIFEST_URL", quoteBuildConfigString(updateAppManifestUrl))
+        buildConfigField("String", "UPDATE_GITHUB_RELEASES_URL", quoteBuildConfigString(updateGithubReleasesUrl))
+        buildConfigField("String", "UPDATE_PUBLIC_KEYS", quoteBuildConfigString(updatePublicKeys))
     }
 
     externalNativeBuild {
@@ -77,4 +122,16 @@ android {
             useLegacyPackaging = true
         }
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+dependencies {
+    // 唯一新增运行时依赖：Google Tink（提供 Ed25519Verify 用于更新清单验签）
+    implementation("com.google.crypto.tink:tink-android:1.15.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

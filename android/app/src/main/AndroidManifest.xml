@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -36,5 +37,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local study backend, sync, AI and automation running on device" />
         </service>
+        <receiver
+            android:name=".update.ShellInstallReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".update.AppRestartReceiver"
+            android:exported="false" />
     </application>
 </manifest>

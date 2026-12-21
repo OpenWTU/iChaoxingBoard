@@ -1,0 +1,207 @@
+name: Release Android Shell APK
+
+on:
+  push:
+    tags:
+      - 'app-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable SemVer matching android/app/build.gradle.kts versionName (e.g. 2.2.0)'
+        required: true
+      version_code:
+        description: 'Android versionCode matching build.gradle.kts (e.g. 8)'
+        required: true
+      notes:
+        description: 'Release notes (separated by ||)'
+        required: false
+        default: 'Android 壳层更新'
+
+permissions:
+  contents: write
+
+jobs:
+  release-shell:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies and build seed runtime assets
+        run: |
+          npm ci
+          npm run check
+          node scripts/build-android-node.mjs
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION_CODE="${{ github.event.inputs.version_code }}"
+            TAG="app-v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#app-v}"
+            VERSION_CODE="$(grep -E 'versionCode\s*=' android/app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid stable semver: $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Android release signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret"
+            exit 1
+          fi
+          mkdir -p android/local-signing
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/local-signing/release.jks
+          cat > android/local-signing/keystore.properties <<EOF
+          storeFile=release.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+
+      - name: Run Android JVM unit tests and build release APK
+        env:
+          UPDATE_PUBLIC_KEYS: ${{ secrets.UPDATE_PUBLIC_KEYS }}
+        run: |
+          if [ -z "$UPDATE_PUBLIC_KEYS" ]; then
+            echo "Missing UPDATE_PUBLIC_KEYS secret (format: keyId:base64Raw32BytePubKey)"
+            exit 1
+          fi
+          cd android
+          chmod +x gradlew || true
+          if [ -x ./gradlew ]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleRelease -PUPDATE_PUBLIC_KEYS="$UPDATE_PUBLIC_KEYS"
+          else
+            gradle :app:testDebugUnitTest :app:assembleRelease -PUPDATE_PUBLIC_KEYS="$UPDATE_PUBLIC_KEYS"
+          fi
+
+      - name: Generate and sign app-manifest.json
+        shell: bash
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_SIGNING_KEY_ID: ${{ secrets.UPDATE_SIGNING_KEY_ID }}
+          NOTES_RAW: ${{ github.event.inputs.notes || 'Android 壳层更新' }}
+        run: |
+          mkdir -p release-artifacts
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="release-artifacts/kexu-shell-${VER}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          node --input-type=module - <<'EOF'
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+          import { signBytes } from './scripts/sign-update.mjs';
+
+          const ver = process.env.VER;
+          const versionCode = Number(process.env.VERSION_CODE);
+          const build = process.env.BUILD;
+          const tag = process.env.TAG;
+          const repo = process.env.REPO;
+          const keyId = process.env.UPDATE_SIGNING_KEY_ID;
+          const apkPath = `release-artifacts/kexu-shell-${ver}.apk`;
+          const buf = fs.readFileSync(apkPath);
+          const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+          const notes = (process.env.NOTES_RAW || '').split('||').map((s) => s.trim()).filter(Boolean);
+
+          const manifest = {
+            schema: 1,
+            channel: 'stable',
+            keyId,
+            app: {
+              version: ver,
+              versionCode,
+              build,
+              url: `https://github.com/${repo}/releases/download/${tag}/kexu-shell-${ver}.apk`,
+              size: buf.length,
+              sha256,
+              publishedAt: new Date().toISOString(),
+              notes,
+            },
+          };
+          const manifestPath = 'release-artifacts/app-manifest.json';
+          fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+          const sig = signBytes(fs.readFileSync(manifestPath), process.env.UPDATE_SIGNING_PRIVATE_KEY);
+          fs.writeFileSync(`${manifestPath}.sig`, `${sig}\n`, 'utf8');
+          EOF
+
+      - name: Clean temporary signing files
+        if: always()
+        run: rm -rf android/local-signing
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "release-artifacts/kexu-shell-${VER}.apk" \
+              "release-artifacts/app-manifest.json" \
+              "release-artifacts/app-manifest.json.sig" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "release-artifacts/kexu-shell-${VER}.apk" \
+              "release-artifacts/app-manifest.json" \
+              "release-artifacts/app-manifest.json.sig" \
+              --title "Android Shell v${VER}" \
+              --notes "课序 Android 壳 v${VER}（自动签名发布）"
+          fi
+
+      - name: Publish static app manifest to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TMP_PAGES="$(mktemp -d)"
+          if git fetch origin gh-pages 2>/dev/null; then
+            git worktree add "$TMP_PAGES" origin/gh-pages
+            cd "$TMP_PAGES"
+            git checkout -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages "$TMP_PAGES"
+            cd "$TMP_PAGES"
+          fi
+          mkdir -p updates
+          cp "${GITHUB_WORKSPACE}/release-artifacts/app-manifest.json" updates/app-manifest.json
+          cp "${GITHUB_WORKSPACE}/release-artifacts/app-manifest.json.sig" updates/app-manifest.json.sig
+          touch .nojekyll
+          git add updates/app-manifest.json updates/app-manifest.json.sig .nojekyll
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(updates): publish app-v${{ steps.meta.outputs.version }} manifest"
+            git push origin gh-pages
+          fi

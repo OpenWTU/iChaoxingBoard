@@ -332,3 +332,10 @@ export function cancelVerification(id: string): { ok: boolean; message: string }
   }
   return { ok: true, message: '已取消验证码验证' };
 }
+
+/** 当前未过期的待处理验证会话数，供 /api/runtime/status 判断忙碌状态。 */
+export function getPendingVerificationCount(): number {
+  expireStaleSessions();
+  const row = get<{ c: number }>("SELECT COUNT(*) AS c FROM verification_sessions WHERE status = 'pending'");
+  return Number(row?.c || 0);
+}

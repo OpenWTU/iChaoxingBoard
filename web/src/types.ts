@@ -173,3 +173,79 @@ export interface SettingsData {
   };
   account: { bound: boolean; username: string; cookieUpdatedAt: string | null; lastLoginAt: string | null };
 }
+
+export interface RuntimeStatusData {
+  runtimeVersion: string;
+  runtimeBuild: string;
+  apiLevel: number;
+  busy: boolean;
+  activeAutomationJobs: number;
+  pendingVideos: number;
+  pendingVerification: number;
+}
+
+export interface StudyUpdateState {
+  state: string;
+  statusMessage: string;
+  lastError: string | null;
+  lastCheckTime: number;
+  lastCheckChannel: string;
+  downloadProgress: number;
+  autoCheckEnabled: boolean;
+  wifiOnlyDownload: boolean;
+  isMeteredNetwork: boolean;
+  requiresShellUpgradeForRuntime: boolean;
+  busy: boolean;
+  shell: {
+    version: string;
+    versionCode: number;
+    supportedApiLevel: number;
+    canRequestPackageInstalls: boolean;
+    updateState: string;
+    downloadProgress: number;
+    error: string | null;
+    availableUpdate?: {
+      version: string;
+      versionCode: number;
+      size: number;
+      publishedAt: string;
+      notes: string[];
+    };
+  };
+  runtime: {
+    activeVersion: string;
+    activeVersionCode: number;
+    activeBuild: string;
+    apiLevel: number;
+    previousVersion: string | null;
+    seedVersion: string;
+    stagedVersion: string | null;
+    lastRollbackReason: string | null;
+    availableUpdate?: {
+      version: string;
+      versionCode: number;
+      minShellVersionCode: number;
+      minShellVersionName: string;
+      size: number;
+      publishedAt: string;
+      notes: string[];
+    };
+  };
+}
+
+export interface StudyUpdateBridge {
+  getState(): string;
+  checkNow(): string;
+  downloadNow(): string;
+  applyNow(): string;
+  downloadShellUpdate(): string;
+  installShellUpdate(): string;
+  openInstallPermissionSettings(): string;
+  setPreferences(autoCheck: boolean, wifiOnly: boolean): string;
+}
+
+declare global {
+  interface Window {
+    StudyUpdate?: StudyUpdateBridge;
+  }
+}

@@ -1,0 +1,135 @@
+name: Release Runtime Bundle
+
+on:
+  push:
+    tags:
+      - 'runtime-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable SemVer (e.g. 1.0.1)'
+        required: true
+      min_shell_version_code:
+        description: 'Minimum Android shell versionCode'
+        required: false
+        default: '8'
+      min_shell_version_name:
+        description: 'Minimum Android shell versionName'
+        required: false
+        default: '2.2.0'
+      notes:
+        description: 'Release notes (separated by ||)'
+        required: false
+        default: '常规功能优化与问题修复'
+
+permissions:
+  contents: write
+
+jobs:
+  release-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies and verify
+        run: |
+          npm ci
+          npm run check
+
+      - name: Resolve version and validate stable semver
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="runtime-v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#runtime-v}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid stable semver: $VERSION (must be major.minor.patch without prerelease suffix)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and sign runtime bundle
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+          UPDATE_SIGNING_KEY_ID: ${{ secrets.UPDATE_SIGNING_KEY_ID }}
+          NOTES_RAW: ${{ github.event.inputs.notes || '常规功能优化与问题修复' }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_PRIVATE_KEY" ] || [ -z "$UPDATE_SIGNING_KEY_ID" ]; then
+            echo "Missing UPDATE_SIGNING_PRIVATE_KEY or UPDATE_SIGNING_KEY_ID secret"
+            exit 1
+          fi
+          MIN_SHELL_CODE="${{ github.event.inputs.min_shell_version_code || '8' }}"
+          MIN_SHELL_NAME="${{ github.event.inputs.min_shell_version_name || '2.2.0' }}"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/kexu-runtime-${{ steps.meta.outputs.version }}.zip"
+          node scripts/build-runtime-release.mjs \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.build }}" \
+            --min-shell-code "$MIN_SHELL_CODE" \
+            --min-shell-name "$MIN_SHELL_NAME" \
+            --api-level 1 \
+            --db-schema 1 \
+            --key-id "$UPDATE_SIGNING_KEY_ID" \
+            --url "$DOWNLOAD_URL" \
+            --notes "$NOTES_RAW" \
+            --out-dir release-artifacts \
+            --sign
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "release-artifacts/kexu-runtime-${VER}.zip" \
+              "release-artifacts/runtime-manifest.json" \
+              "release-artifacts/runtime-manifest.json.sig" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "release-artifacts/kexu-runtime-${VER}.zip" \
+              "release-artifacts/runtime-manifest.json" \
+              "release-artifacts/runtime-manifest.json.sig" \
+              --title "Runtime v${VER}" \
+              --notes "课序业务运行时 v${VER}（自动签名发布）"
+          fi
+
+      - name: Publish static runtime manifest to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TMP_PAGES="$(mktemp -d)"
+          if git fetch origin gh-pages 2>/dev/null; then
+            git worktree add "$TMP_PAGES" origin/gh-pages
+            cd "$TMP_PAGES"
+            git checkout -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages "$TMP_PAGES"
+            cd "$TMP_PAGES"
+          fi
+          mkdir -p updates
+          cp "${GITHUB_WORKSPACE}/release-artifacts/runtime-manifest.json" updates/runtime-manifest.json
+          cp "${GITHUB_WORKSPACE}/release-artifacts/runtime-manifest.json.sig" updates/runtime-manifest.json.sig
+          touch .nojekyll
+          git add updates/runtime-manifest.json updates/runtime-manifest.json.sig .nojekyll
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(updates): publish runtime-v${{ steps.meta.outputs.version }} manifest"
+            git push origin gh-pages
+          fi

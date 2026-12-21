@@ -275,3 +275,8 @@ export function resetAndroidVideoRequestsForTest(): void {
   }
   requests.clear();
 }
+
+/** 当前正在排队或播放中的 Android 后台视频数量，供 /api/runtime/status 判断忙碌状态。 */
+export function getPendingAndroidVideoCount(): number {
+  return requests.size;
+}

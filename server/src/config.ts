@@ -24,3 +24,21 @@ export const TZ_OFFSET = '+08:00';
 export const APP_VERSION = '0.1.0';
 export const APP_NAME = '课序';
 
+export const DEFAULT_RUNTIME_VERSION = '1.0.0';
+export const DEFAULT_RUNTIME_BUILD = 'seed';
+export const DEFAULT_RUNTIME_API_LEVEL = 1;
+
+export interface RuntimeInfo {
+  runtimeVersion: string;
+  runtimeBuild: string;
+  apiLevel: number;
+}
+
+/** 读取当前运行时元信息（Android 壳通过环境变量注入，桌面端使用默认值）。 */
+export function getRuntimeInfo(): RuntimeInfo {
+  const runtimeVersion = String(process.env.STUDY_RUNTIME_VERSION || '').trim() || DEFAULT_RUNTIME_VERSION;
+  const runtimeBuild = String(process.env.STUDY_RUNTIME_BUILD || '').trim() || DEFAULT_RUNTIME_BUILD;
+  const parsedLevel = Number(process.env.STUDY_RUNTIME_API_LEVEL);
+  const apiLevel = Number.isInteger(parsedLevel) && parsedLevel > 0 ? parsedLevel : DEFAULT_RUNTIME_API_LEVEL;
+  return { runtimeVersion, runtimeBuild, apiLevel };
+}

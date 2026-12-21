@@ -39,6 +39,19 @@ fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({
   main: 'main.js',
 }, null, 2));
 
+
+const runtimeVersion = String(process.env.STUDY_RUNTIME_VERSION || '1.0.0').trim();
+const runtimeBuild = String(process.env.STUDY_RUNTIME_BUILD || 'seed').trim();
+const runtimeApiLevel = Number(process.env.STUDY_RUNTIME_API_LEVEL || 1) || 1;
+const vMatch = runtimeVersion.match(/^(\d+)\.(\d+)\.(\d+)$/);
+const runtimeVersionCode = vMatch ? Number(vMatch[1]) * 1000000 + Number(vMatch[2]) * 1000 + Number(vMatch[3]) : 1000000;
+fs.writeFileSync(path.join(outDir, 'runtime-meta.json'), JSON.stringify({
+  version: runtimeVersion,
+  versionCode: runtimeVersionCode,
+  build: runtimeBuild,
+  apiLevel: runtimeApiLevel,
+}, null, 2) + '\n');
+
 const size = fs.readdirSync(outDir).reduce((sum, name) => {
   const p = path.join(outDir, name);
   const s = fs.statSync(p);
