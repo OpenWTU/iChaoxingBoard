@@ -39,6 +39,9 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Prepare nodejs-mobile runtime (libnode.so + headers)
+        run: npm run android:runtime
+
       - name: Install dependencies and build seed runtime assets
         run: |
           npm ci
