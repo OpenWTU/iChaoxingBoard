@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { all, get } from '../../db.ts';
-import { endOfLocalDayIso, localDateKey, localDateTime, startOfLocalDayIso } from '../../time.ts';
+import { endOfLocalDayIso, localDateKey, localDateTime, startOfLocalDayIso, weekdayOfDateKey } from '../../time.ts';
 import type { TaskRow } from '../../types.ts';
 import { decorateTask, dueOnDateKey, parseJsonSetting } from '../shared.ts';
 
@@ -21,7 +21,7 @@ router.get('/dashboard', (_req, res) => {
   const taskMap = new Map(active.map((t) => [t.id, t]));
   const todayBlocks = blocks.map((b) => ({ ...b, task: b.task_id ? taskMap.get(b.task_id) || null : null }));
   const meta = parseJsonSetting<any>('timetableMeta', null);
-  const jsDow = now.getUTCDay();
+  const jsDow = weekdayOfDateKey(today);
   const cxDow = jsDow === 0 ? 7 : jsDow;
   const lessons = all<any>('SELECT * FROM timetable WHERE day_of_week = ? ORDER BY start_time', cxDow).filter((l) => {
     try { const weeks = JSON.parse(l.weeks || '[]'); return !meta?.currentWeek || !weeks.length || weeks.includes(Number(meta.currentWeek)); } catch { return true; }

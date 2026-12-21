@@ -9,6 +9,8 @@ val signingProps = Properties().apply {
     val file = rootProject.file("local-signing/keystore.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
+val hasReleaseSigning = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !signingProps.getProperty(it).isNullOrBlank() }
 
 android {
     namespace = "cn.openwtu.ichaoxingboard"
@@ -18,8 +20,8 @@ android {
         applicationId = "cn.openwtu.ichaoxingboard"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.0.3"
+        versionCode = 6
+        versionName = "2.0.4"
         ndkVersion = "27.3.13750724"
         ndk {
             abiFilters += "arm64-v8a"
@@ -41,7 +43,7 @@ android {
 
     signingConfigs {
         create("release") {
-            if (signingProps.isNotEmpty()) {
+            if (hasReleaseSigning) {
                 storeFile = rootProject.file("local-signing/${signingProps.getProperty("storeFile")}")
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
@@ -53,7 +55,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {

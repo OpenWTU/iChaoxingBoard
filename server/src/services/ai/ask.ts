@@ -120,7 +120,12 @@ export async function askAi(
       if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}。请把主模型或草稿转写模型换成支持图片输入的版本（由服务商提供的视觉模型）`);
       throw new ManualRequired(`AI 答题接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}`);
     }
-    const data: any = await res.json();
+    let data: any;
+    try {
+      data = await res.json();
+    } catch {
+      throw new ManualRequired(`AI 答题接口返回非 JSON 内容（HTTP ${res.status}）`);
+    }
     const rawMessage = data?.choices?.[0]?.message || {};
     const rawContent = messageText(data);
     const text = rawContent.replace(/```json|```/gi, '').trim();

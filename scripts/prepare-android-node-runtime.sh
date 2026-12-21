@@ -11,7 +11,8 @@ INCLUDE_DIR="android/app/libnode/include"
 if [ ! -f "$ZIP" ]; then
   mkdir -p "$CACHE_DIR"
   echo "下载 Node.js 24 LTS 移动运行时（fogtape/nodejs-mobile full）…"
-  curl -L --fail --retry 3 -o "$ZIP" "$RELEASE_URL"
+  curl -L --fail --retry 3 -o "$ZIP.tmp" "$RELEASE_URL"
+  mv -f "$ZIP.tmp" "$ZIP"
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -24,8 +25,9 @@ rm -rf "$INCLUDE_DIR/node"
 cp -R "$TMP_DIR/include/node" "$INCLUDE_DIR/node"
 
 # 仅移除调试信息，保留 node::Start 等导出符号。
-if [ -x "${ANDROID_HOME:-}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ]; then
-  "${ANDROID_HOME}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$JNI_DIR/libnode.so" || true
+NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/ndk/27.3.13750724}"
+if [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ]; then
+  "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug "$JNI_DIR/libnode.so" || true
 fi
 
 echo "Node 24 mobile runtime ready: $JNI_DIR/libnode.so"

@@ -56,7 +56,6 @@ export default function CalendarPage() {
   useEffect(() => { void load(); }, [load, refreshKey]);
 
   const monthStart = dayjs(`${month}-01`).startOf('month');
-  const gridStart = monthStart.startOf('week').add(0, 'day');
   // dayjs 默认周日为一周起点，这里改成周一起点
   const mondayOffset = (monthStart.day() + 6) % 7;
   const firstCell = monthStart.subtract(mondayOffset, 'day');
@@ -130,9 +129,19 @@ export default function CalendarPage() {
   const createBlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!blockTitle.trim()) { toast('给这个时间块起个名字', 'error'); return; }
+    const startDate = new Date(blockStart);
+    const endDate = new Date(blockEnd);
+    if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) {
+      toast('开始或结束时间格式无效', 'error');
+      return;
+    }
+    if (endDate.getTime() <= startDate.getTime()) {
+      toast('结束时间必须晚于开始时间', 'error');
+      return;
+    }
     setBlockBusy(true);
     try {
-      await post('/blocks', { title: blockTitle.trim(), start_at: new Date(blockStart).toISOString(), end_at: new Date(blockEnd).toISOString() });
+      await post('/blocks', { title: blockTitle.trim(), start_at: startDate.toISOString(), end_at: endDate.toISOString() });
       toast('时间块已加入日程', 'success');
       setBlockOpen(false); setBlockTitle(''); bump();
     } catch (err) { toast((err as Error).message, 'error'); }
@@ -185,13 +194,22 @@ export default function CalendarPage() {
                         {hasHomework && <i className="blue" />}
                       </span>
                     </div>
-                    {dayBlocks.slice(0, 1).map((b) => (
-                      <span key={b.id} className="day-chip block"><Clock3 size={10} />{localTime(b.start_at)} {b.title}</span>
-                    ))}
-                    {dayTasks.slice(0, dayBlocks.length ? 1 : 2).map((t) => (
-                      <span key={t.id} className={cx('day-chip', t.kind)}>{t.completed ? '✓ ' : ''}{t.title}</span>
-                    ))}
-                    {dayTasks.length + dayBlocks.length > 3 && <span className="day-more">还有 {dayTasks.length + dayBlocks.length - 3} 项</span>}
+                    {(() => {
+                      const shownBlocks = dayBlocks.slice(0, 1);
+                      const shownTasks = dayTasks.slice(0, dayBlocks.length ? 1 : 2);
+                      const hiddenCount = dayTasks.length + dayBlocks.length - shownBlocks.length - shownTasks.length;
+                      return (
+                        <>
+                          {shownBlocks.map((b) => (
+                            <span key={b.id} className="day-chip block"><Clock3 size={10} />{localTime(b.start_at)} {b.title}</span>
+                          ))}
+                          {shownTasks.map((t) => (
+                            <span key={t.id} className={cx('day-chip', t.kind)}>{t.completed ? '✓ ' : ''}{t.title}</span>
+                          ))}
+                          {hiddenCount > 0 && <span className="day-more">还有 {hiddenCount} 项</span>}
+                        </>
+                      );
+                    })()}
                   </button>
                 );
               })}

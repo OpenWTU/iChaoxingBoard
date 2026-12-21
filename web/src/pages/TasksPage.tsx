@@ -67,8 +67,9 @@ export default function TasksPage() {
   const [autoBusy, setAutoBusy] = useState(false);
 
   useEffect(() => {
-    const kind = searchParams.get('kind');
-    if (kind && KIND_TABS.some((t) => t.key === kind) && kind !== kindTab) setKindTab(kind);
+    const kind = searchParams.get('kind') || 'all';
+    const validKind = KIND_TABS.some((t) => t.key === kind) ? kind : 'all';
+    if (validKind !== kindTab) setKindTab(validKind);
   }, [searchParams, kindTab]);
 
   useEffect(() => {
@@ -78,11 +79,16 @@ export default function TasksPage() {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const [all, active] = await Promise.all([
-        get<{ tasks: Task[] }>(`/tasks?status=${status}&limit=2000`),
-        get<{ tasks: Task[] }>('/tasks?status=active&limit=2000'),
-      ]);
-      setTasks(all.tasks); setActiveCounts(active.tasks);
+      if (status === 'active') {
+        const active = await get<{ tasks: Task[] }>('/tasks?status=active&limit=2000');
+        setTasks(active.tasks); setActiveCounts(active.tasks);
+      } else {
+        const [all, active] = await Promise.all([
+          get<{ tasks: Task[] }>(`/tasks?status=${status}&limit=2000`),
+          get<{ tasks: Task[] }>('/tasks?status=active&limit=2000'),
+        ]);
+        setTasks(all.tasks); setActiveCounts(active.tasks);
+      }
     } catch (e) { setError((e as Error).message); }
     finally { setLoading(false); }
   }, [status]);
@@ -91,8 +97,9 @@ export default function TasksPage() {
 
   const switchKind = (key: string) => {
     setKindTab(key);
-    if (key === 'all') searchParams.delete('kind'); else searchParams.set('kind', key);
-    setSearchParams(searchParams, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    if (key === 'all') next.delete('kind'); else next.set('kind', key);
+    setSearchParams(next, { replace: true });
   };
 
   const countsByKind = useMemo(() => {
@@ -176,7 +183,11 @@ export default function TasksPage() {
         description="作业、考试、章节任务点、课堂活动和通知都被拆成可勾选的条目，按截止时间分组，先处理最近的。"
         actions={<>
           <button className="btn" onClick={() => {
-            setStatus('completed'); setKindTab('all'); searchParams.delete('kind'); setSearchParams(searchParams, { replace: true }); setSort('score');
+            setStatus('completed'); setKindTab('all');
+            const next = new URLSearchParams(searchParams);
+            next.delete('kind');
+            setSearchParams(next, { replace: true });
+            setSort('score');
           }}>
             <Trophy size={15} /> 已完成成绩
           </button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CalendarClock, Check, ClipboardCheck, Cpu, ExternalLink, LoaderCircle, Pin, Sparkles, X, EyeOff,
@@ -6,7 +6,7 @@ import {
 import type { AutomationJob, Task, TimeBlock } from '../types';
 import { get, patch, post } from '../api';
 import { useApp } from '../context';
-import { countdownLabel, cx, formatDate, formatFull, kindClass, kindLabel, localTime } from '../utils';
+import { countdownLabel, cx, formatDate, formatFull, kindClass, kindLabel, localTime, safeHttpUrl } from '../utils';
 
 interface AiTraceSummary {
   id: number; job_id: number | null; mode: string; question_index: number | null; question_id: string | null;
@@ -23,12 +23,26 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
   const [traceDetail, setTraceDetail] = useState<any | null>(null);
   const [traceLoading, setTraceLoading] = useState<number | null>(null);
 
+  const reqSeqRef = useRef(0);
   const load = useCallback(() => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
-    get<DetailData>(`/tasks/${encodeURIComponent(taskId)}`).then(setData).catch((e) => toast(e.message, 'error')).finally(() => setLoading(false));
+    get<DetailData>(`/tasks/${encodeURIComponent(taskId)}`)
+      .then((res) => { if (reqSeqRef.current === seq) setData(res); })
+      .catch((e) => { if (reqSeqRef.current === seq) toast(e.message, 'error'); })
+      .finally(() => { if (reqSeqRef.current === seq) setLoading(false); });
   }, [taskId, toast]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    return () => { reqSeqRef.current += 1; };
+  }, [load]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const update = async (body: Record<string, unknown>, message: string) => {
     setBusy('update');
@@ -61,7 +75,7 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
 
   return createPortal(
     <div className="overlay" onClick={onClose} role="presentation">
-      <aside className="drawer" onClick={(e) => e.stopPropagation()} aria-label="任务详情">
+      <aside className="drawer" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} aria-label="任务详情">
         <div className="drawer-head">
           <div style={{ minWidth: 0 }}>
             <span className={cx('kind-badge', data && kindClass(data.task.kind))}>{data ? kindLabel(data.task.kind) : '任务'}</span>
@@ -174,11 +188,14 @@ export default function TaskDrawer({ taskId, onClose }: { taskId: string; onClos
                 <ClipboardCheck size={14} /> {busy === 'check' ? '加入中…' : '检查草稿'}
               </button>
             )}
-            {data.task.url || data.task.detail_url ? (
-              <a className={`btn ${data.task.completed ? 'btn-soft' : 'btn-ghost'} btn-sm`} href={data.task.url || data.task.detail_url} target="_blank" rel="noreferrer">
-                <ExternalLink size={14} /> {data.task.completed ? '查看学习通记录' : '去学习通处理'}
-              </a>
-            ) : null}
+            {(() => {
+              const safeUrl = safeHttpUrl(data.task.url || data.task.detail_url);
+              return safeUrl ? (
+                <a className={`btn ${data.task.completed ? 'btn-soft' : 'btn-ghost'} btn-sm`} href={safeUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={14} /> {data.task.completed ? '查看学习通记录' : '去学习通处理'}
+                </a>
+              ) : null;
+            })()}
             {!data.task.completed && (
               <button className="btn btn-sm" disabled={busy !== ''} onClick={() => void update({ completed: true }, '已标记完成')}>
                 <Check size={14} /> 标记完成

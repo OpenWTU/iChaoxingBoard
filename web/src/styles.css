@@ -533,6 +533,7 @@ a { color: inherit; text-decoration: none; }
   .connect-card .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; overflow: visible; }
   .connect-card .tab { flex-direction: column; justify-content: center; gap: 3px; height: 46px; padding: 4px 2px; font-size: 10px; line-height: 1.2; }
   .qr-frame { width: 164px; }
+  @supports not (aspect-ratio: 1 / 1) { .qr-frame { height: 164px; } }
   .qr-tip { font-size: 11.5px; }
 }
 
@@ -753,7 +754,7 @@ a { color: inherit; text-decoration: none; }
 }
 
 /* ===================== v2 responsive shell ===================== */
-body { overflow-x: clip; }
+body { overflow-x: hidden; overflow-x: clip; }
 .bottom-more-btn {
   flex: 1; border: 0; background: transparent; color: rgba(245,240,228,0.58);
   font: inherit; font-size: 10px; display: flex; flex-direction: column; align-items: center;
@@ -916,8 +917,8 @@ body { overflow-x: clip; }
 
 /* ===================== v2 mobile calendar / drawer fixes ===================== */
 .calendar-agenda { scroll-margin-top: 68px; }
-.overlay { height: 100dvh; }
-.drawer { height: 100dvh; max-height: 100dvh; }
+.overlay { height: 100vh; height: 100dvh; }
+.drawer { height: 100vh; max-height: 100vh; height: 100dvh; max-height: 100dvh; }
 .drawer-body { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 @media (max-width: 960px) {
   .calendar-agenda { scroll-margin-top: 62px; }

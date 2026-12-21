@@ -9,6 +9,7 @@ function readOrCreateKey(): Buffer {
   if (fs.existsSync(KEY_PATH)) {
     const raw = Buffer.from(fs.readFileSync(KEY_PATH, 'utf8').trim(), 'base64');
     if (raw.length === 32) return raw;
+    try { fs.renameSync(KEY_PATH, `${KEY_PATH}.corrupt-${Date.now()}`); } catch { /* best effort */ }
   }
   const key = crypto.randomBytes(32);
   fs.writeFileSync(KEY_PATH, key.toString('base64'), { mode: 0o600 });
@@ -37,7 +38,8 @@ export class Vault {
       const plain = Buffer.concat([decipher.update(Buffer.from(cipherB64, 'base64')), decipher.final()]);
       this.data = JSON.parse(plain.toString('utf8'));
     } catch (error) {
-      console.error('[vault] 无法解密本地凭据库，将以空库启动：', (error as Error).message);
+      console.error('[vault] 无法解密本地凭据库，已备份损坏文件并以空库启动：', (error as Error).message);
+      try { fs.copyFileSync(VAULT_PATH, `${VAULT_PATH}.corrupt-${Date.now()}`); } catch { /* best effort */ }
       this.data = {};
     }
   }

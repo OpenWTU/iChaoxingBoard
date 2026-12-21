@@ -86,13 +86,21 @@ export async function runReminderScan(now = new Date()): Promise<{ sent: number 
   return { sent };
 }
 
+let startupTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function startReminderLoop(intervalMs = 60_000): void {
   if (timer) return;
   timer = setInterval(() => { void runReminderScan().catch((e) => console.error('[reminders]', e)); }, intervalMs);
-  setTimeout(() => { void runReminderScan().catch((e) => console.error('[reminders]', e)); }, 4000);
+  startupTimer = setTimeout(() => {
+    startupTimer = null;
+    void runReminderScan().catch((e) => console.error('[reminders]', e));
+  }, 4000);
+  startupTimer.unref?.();
 }
 
 export function stopReminderLoop(): void {
   if (timer) clearInterval(timer);
+  if (startupTimer) clearTimeout(startupTimer);
   timer = null;
+  startupTimer = null;
 }

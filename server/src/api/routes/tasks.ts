@@ -50,16 +50,7 @@ router.patch('/tasks/:id', (req, res) => {
   if (!task) return res.status(404).json({ error: '任务不存在' });
   const body = req.body || {};
   const fields: string[] = []; const params: any[] = [];
-  if ('completed' in body) {
-    const done = body.completed ? 1 : 0;
-    fields.push('completed = ?', 'completed_at = ?', 'completion_source = ?', 'active = ?');
-    params.push(done, done ? nowIso() : null, done ? 'manual' : 'source', task.kind === 'todo' ? 1 : (done ? 0 : 1));
-    if (done) run("UPDATE time_blocks SET status = 'done', updated_at = ? WHERE task_id = ? AND status = 'planned'", nowIso(), task.id);
-  }
-  if ('ignored' in body) { fields.push('ignored = ?'); params.push(body.ignored ? 1 : 0); }
-  if ('pinned' in body) { fields.push('pinned = ?'); params.push(body.pinned ? 1 : 0); }
-  if ('priority' in body) { fields.push('priority = ?'); params.push(Number(body.priority) || 0); }
-  if ('estimated_minutes' in body) { fields.push('estimated_minutes = ?'); params.push(Math.max(5, Math.min(600, Number(body.estimated_minutes) || 30))); }
+  let markBlocksDone = false;
   if ('deadline' in body) {
     const d = body.deadline ? new Date(body.deadline) : null;
     if (d && Number.isNaN(d.getTime())) return res.status(400).json({ error: '截止时间格式不正确' });
@@ -69,9 +60,20 @@ router.patch('/tasks/:id', (req, res) => {
     const t = String(body.title || '').trim(); if (!t) return res.status(400).json({ error: '标题不能为空' });
     fields.push('title = ?'); params.push(t);
   }
+  if ('completed' in body) {
+    const done = body.completed ? 1 : 0;
+    fields.push('completed = ?', 'completed_at = ?', 'completion_source = ?', 'active = ?');
+    params.push(done, done ? nowIso() : null, done ? 'manual' : 'source', task.kind === 'todo' ? 1 : (done ? 0 : 1));
+    if (done) markBlocksDone = true;
+  }
+  if ('ignored' in body) { fields.push('ignored = ?'); params.push(body.ignored ? 1 : 0); }
+  if ('pinned' in body) { fields.push('pinned = ?'); params.push(body.pinned ? 1 : 0); }
+  if ('priority' in body) { fields.push('priority = ?'); params.push(Number(body.priority) || 0); }
+  if ('estimated_minutes' in body) { fields.push('estimated_minutes = ?'); params.push(Math.max(5, Math.min(600, Number(body.estimated_minutes) || 30))); }
   if (fields.length === 0) return res.json({ task: decorateTask(task) });
   params.push(task.id);
   run(`UPDATE tasks SET ${fields.join(', ')} WHERE id = ?`, ...params);
+  if (markBlocksDone) run("UPDATE time_blocks SET status = 'done', updated_at = ? WHERE task_id = ? AND status = 'planned'", nowIso(), task.id);
   if ('completed' in body && body.completed) resolveStaleAutomationJobs(task.id, undefined, '任务已完成，历史提示自动关闭');
   if (('completed' in body || 'deadline' in body || 'estimated_minutes' in body) && getSetting<boolean>('autoPlanEnabled', true)) {
     buildAutoPlan({ trigger: '任务变更' });

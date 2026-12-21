@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  Bell, BookOpen, CalendarDays, CheckSquare, ChevronRight, Cloud, Cpu, Inbox, LayoutDashboard,
-  Moon, RefreshCw, Settings, Sun, UserRound, X, Zap,
+  Bell, BookOpen, CalendarDays, CheckSquare, ChevronRight, Cpu, Inbox, LayoutDashboard,
+  Moon, RefreshCw, Settings, Sun, UserRound, X,
 } from 'lucide-react';
 import { useApp } from '../context';
 import { get, post } from '../api';
@@ -33,13 +33,13 @@ const PATH_TITLES: Record<string, string> = {
 export default function Layout() {
   const { refreshKey, syncNow, syncing, theme, toggleTheme, toast } = useApp();
   const location = useLocation();
-  const navigate = useNavigate();
   const [dash, setDash] = useState<DashboardData | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unread, setUnread] = useState(0);
   const lastNotifId = useRef<number | null>(null);
+  const notifInFlightRef = useRef(false);
   const [browserPerm, setBrowserPerm] = useState<NotificationPermission | 'unsupported'>(
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   );
@@ -51,6 +51,8 @@ export default function Layout() {
   }, [refreshKey, location.pathname]);
 
   const fetchNotifications = useCallback(async (announceNew: boolean) => {
+    if (notifInFlightRef.current) return;
+    notifInFlightRef.current = true;
     try {
       const data = await get<{ notifications: AppNotification[]; unread: number }>('/notifications?limit=12');
       setNotifications(data.notifications);
@@ -69,23 +71,34 @@ export default function Layout() {
         lastNotifId.current = maxId;
       }
     } catch { /* silent */ }
+    finally { notifInFlightRef.current = false; }
   }, [toast]);
 
   useEffect(() => {
     void fetchNotifications(false);
-    const timer = setInterval(() => { void fetchNotifications(true); }, 20_000);
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void fetchNotifications(true);
+    }, 20_000);
     return () => clearInterval(timer);
   }, [fetchNotifications]);
 
   const markAllRead = async () => {
-    await post('/notifications/read', { all: true });
-    await fetchNotifications(false);
+    try {
+      await post('/notifications/read', { all: true });
+      await fetchNotifications(false);
+    } catch (err) {
+      toast((err as Error).message || '标记已读失败', 'error');
+    }
   };
 
   const enableBrowserNotifications = async () => {
     if (typeof Notification === 'undefined') return;
-    const p = await Notification.requestPermission();
-    setBrowserPerm(p);
+    try {
+      const p = await Notification.requestPermission();
+      setBrowserPerm(p);
+    } catch (err) {
+      toast((err as Error).message || '开启浏览器通知失败', 'error');
+    }
   };
 
   const today = dash?.date || localDateKey();

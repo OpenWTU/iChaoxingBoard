@@ -90,7 +90,8 @@ export class Semaphore {
 
   release(): void {
     this.active = Math.max(0, this.active - 1);
-    this.notify();
+    const next = this.waiters.shift();
+    if (next) next();
   }
 
   /** 上限调大或冷却结束时唤醒等待者重新检查名额（每个等待者会按当前上限自行抢位）。 */

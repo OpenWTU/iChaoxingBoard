@@ -26,7 +26,7 @@ function upsertTask(raw: RawChaoxingTask, courseNameFallback = ''): { id: string
   const manualCompleted = Boolean(existing && existing.completion_source === 'manual' && existing.completed === 1);
   const completed = manualCompleted || sourceCompleted ? 1 : 0;
   const completionSource = completed ? (manualCompleted ? 'manual' : 'source') : 'source';
-  const active = raw.completed ? 0 : 1;
+  const active = completed ? 0 : 1;
   run(`
     INSERT INTO tasks(
       id, source, source_id, kind, subtype, course_id, course_name, title, description, status,
@@ -307,26 +307,22 @@ async function doSync(mode: string): Promise<SyncSummary> {
 
     try {
       const timetable = await client.fetchTimetable();
-      transaction(() => {
-        run('DELETE FROM timetable');
-        for (const l of timetable.lessons) {
-          run(`
-            INSERT OR REPLACE INTO timetable(id, course_name, teacher, room, day_of_week, start_period, end_period, start_time, end_time, weeks, campus, raw)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `, l.id, l.courseName, l.teacher, l.room, l.dayOfWeek, l.startPeriod, l.endPeriod, l.startTime, l.endTime,
-            JSON.stringify(l.weeks), l.campus, JSON.stringify(l.raw));
-        }
+      if (timetable.lessons.length > 0) {
+        transaction(() => {
+          run('DELETE FROM timetable');
+          for (const l of timetable.lessons) {
+            run(`
+              INSERT OR REPLACE INTO timetable(id, course_name, teacher, room, day_of_week, start_period, end_period, start_time, end_time, weeks, campus, raw)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `, l.id, l.courseName, l.teacher, l.room, l.dayOfWeek, l.startPeriod, l.endPeriod, l.startTime, l.endTime,
+              JSON.stringify(l.weeks), l.campus, JSON.stringify(l.raw));
+          }
+          setSetting('timetableMeta', { currentWeek: timetable.currentWeek, maxWeek: timetable.maxWeek, termStart: timetable.termStart });
+        });
+      } else {
         setSetting('timetableMeta', { currentWeek: timetable.currentWeek, maxWeek: timetable.maxWeek, termStart: timetable.termStart });
-      });
-      summary.timetable = timetable.lessons.length;
-      for (const l of timetable.lessons) {
-        const matching = courses.find((c) => c.name === l.courseName || c.name.includes(l.courseName) || l.courseName.includes(c.name));
-        if (matching) {
-          const course = courseMap.get(`${matching.courseId}:${matching.classId}`);
-          // 不新增课程，只在课表里保留；若已有课程则记录一个覆盖关系由前端按名称合并
-          if (course) { /* reserved */ }
-        }
       }
+      summary.timetable = timetable.lessons.length;
     } catch (error) {
       summary.warnings.push(`课表同步失败：${(error as Error).message}`);
     }

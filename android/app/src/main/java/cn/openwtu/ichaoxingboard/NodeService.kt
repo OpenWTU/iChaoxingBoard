@@ -35,8 +35,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class NodeService : Service() {
     private val started = AtomicBoolean(false)
+    @Volatile
+    private var destroyed = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    // 多槽位：Android 上同时后台播放多个视频（隐藏 WebView 内存较重，默认限制 2 个）。
+    // 多槽位：Android 上同时后台播放多个视频（隐藏 WebView 内存较重，默认上限 4 个，低电量时降为 1）。
     private val videoPlayers = ConcurrentHashMap<String, VideoBackgroundPlayer>()
     private val activeVideoIds = ConcurrentHashMap.newKeySet<String>()
     private val videoProgress = ConcurrentHashMap<String, Int>()
@@ -53,10 +55,18 @@ class NodeService : Service() {
         if (bridgeToken.isEmpty()) bridgeToken = UUID.randomUUID().toString()
         createChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (err: Throwable) {
+            Log.e(TAG, "startForeground failed", err)
+            state = STATE_FAILED
+            lastError = err.message ?: "无法启动前台服务"
+            stopSelf()
+            return
         }
         startNodeThread()
         startVideoPolling()
@@ -161,9 +171,10 @@ class NodeService : Service() {
     }
 
     private fun pollVideoPending() {
+        if (destroyed) return
         pollTicks++
         if (pollTicks % 5 == 1) pollAccountState()
-        if (activeVideoIds.size >= effectiveMaxConcurrentVideos()) return
+        if (destroyed || activeVideoIds.size >= effectiveMaxConcurrentVideos()) return
         val body = LocalApi.get("/api/android/video/pending", 1200) ?: return
         val requestId: String
         var title = ""
@@ -178,7 +189,7 @@ class NodeService : Service() {
         if (!activeVideoIds.add(requestId)) return
         val displayTitle = title.ifBlank { "视频挂课" }
         mainHandler.post {
-            if (!activeVideoIds.contains(requestId) || videoPlayers.containsKey(requestId)) return@post
+            if (destroyed || !activeVideoIds.contains(requestId) || videoPlayers.containsKey(requestId)) return@post
             startVideoPlayer(requestId, displayTitle)
         }
     }
@@ -295,7 +306,9 @@ class NodeService : Service() {
     }
 
     private fun cancelActiveVideo() {
-        videoPlayers.values.toList().forEach { it.cancel() }
+        val currentPlayers = videoPlayers.values.toList()
+        activeVideoIds.retainAll(videoPlayers.keys)
+        currentPlayers.forEach { it.cancel() }
     }
 
     private fun acquireWakeLock() {
@@ -391,6 +404,7 @@ class NodeService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         pollExecutor?.shutdownNow()
         pollExecutor = null
         videoPlayers.values.toList().forEach { try { it.release() } catch (_: Throwable) { /* ignore */ } }

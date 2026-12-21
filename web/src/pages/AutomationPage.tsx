@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { PageHeader } from '../components/ui';
 import {
@@ -8,7 +8,7 @@ import {
 import { get, post } from '../api';
 import { useApp } from '../context';
 import type { AutomationJob } from '../types';
-import { cx, formatDate, kindLabel } from '../utils';
+import { cx, formatDate, kindLabel, safeHttpUrl } from '../utils';
 
 const STATUS_META: Record<string, { label: string; color: string; icon: typeof CircleDashed }> = {
   queued: { label: '排队中', color: 'var(--muted)', icon: CircleDashed },
@@ -29,16 +29,24 @@ export default function AutomationPage() {
   const [busy, setBusy] = useState('');
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
+  const inFlightRef = useRef(false);
   const load = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const data = await get<{ jobs: AutomationJob[] }>('/automation/jobs');
       setJobs(data.jobs);
-    } catch { /* keep last */ } finally { setLoading(false); }
+    } catch { /* keep last */ } finally {
+      inFlightRef.current = false;
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { void load(); }, [load, refreshKey]);
   useEffect(() => {
-    const timer = setInterval(() => { void load(); }, 3000);
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void load();
+    }, 3000);
     return () => clearInterval(timer);
   }, [load]);
 
@@ -170,9 +178,9 @@ export default function AutomationPage() {
                           </button>
                         </>
                       )}
-                      {job.status === 'queued' && <button className="btn btn-sm" onClick={() => void cancelJob(job)}><CircleX size={13} /> 取消</button>}
+                      {(job.status === 'queued' || job.status === 'waiting_verification') && <button className="btn btn-sm" onClick={() => void cancelJob(job)}><CircleX size={13} /> 取消</button>}
                       {['manual_required', 'failed', 'cancelled'].includes(job.status) && job.task_id && <button className="btn btn-soft btn-sm" onClick={() => void retryFromJob(job)} disabled={busy === `retry-${job.id}`}><RotateCcw size={13} /> 重新处理</button>}
-                      {job.task_url && <a className="btn btn-ghost btn-sm" href={job.task_url} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 去学习通</a>}
+                      {safeHttpUrl(job.task_url) && <a className="btn btn-ghost btn-sm" href={safeHttpUrl(job.task_url)!} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 去学习通</a>}
                       <button className="btn btn-link btn-sm auto-log-link" onClick={() => toggleExpand(job.id)}>{open ? <ChevronUp size={13} /> : <ChevronDown size={13} />} {open ? '收起日志' : '查看日志'}</button>
                       <span className="section-kicker auto-meta">#{job.id}{job.finished_at ? ` · ${formatDate(job.finished_at, 'M月D日 HH:mm')}` : ''}</span>
                     </div>

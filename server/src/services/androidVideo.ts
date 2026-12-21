@@ -198,7 +198,9 @@ export async function resolveAndroidVideoQuiz(id: string, quiz: VideoQuiz): Prom
   if (!state) return null;
   state.lastSeenAt = Date.now();
   try {
-    return state.onVideoQuiz ? await state.onVideoQuiz(quiz) : null;
+    const answer = state.onVideoQuiz ? await state.onVideoQuiz(quiz) : null;
+    if (!requests.has(id)) return null;
+    return answer;
   } catch {
     return null;
   }

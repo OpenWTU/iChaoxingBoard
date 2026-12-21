@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { post } from '../api';
 import { useApp } from '../context';
@@ -13,14 +13,26 @@ export default function NewTaskModal({ onClose, defaultDate }: Props) {
   const [minutes, setMinutes] = useState(45);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) { toast('请先写一个标题', 'error'); return; }
+    let deadlineIso: string | null = null;
+    if (deadline) {
+      const d = new Date(deadline);
+      if (!Number.isFinite(d.getTime())) { toast('截止时间格式无效', 'error'); return; }
+      deadlineIso = d.toISOString();
+    }
     setBusy(true);
     try {
       await post('/tasks', {
         title: title.trim(), description: description.trim(), estimated_minutes: minutes,
-        deadline: deadline ? new Date(deadline).toISOString() : null,
+        deadline: deadlineIso,
       });
       toast('已加入待办', 'success');
       bump();
@@ -31,7 +43,7 @@ export default function NewTaskModal({ onClose, defaultDate }: Props) {
 
   return (
     <div className="modal-wrap" onClick={onClose} role="presentation">
-      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+      <form className="modal" role="dialog" aria-modal="true" aria-label="添加待办" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <div className="modal-head">
           <h3>添加一件自己的事</h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭"><X size={17} /></button>

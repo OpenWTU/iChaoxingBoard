@@ -45,13 +45,35 @@ export class CookieJar {
   addFromResponse(res: Response): boolean {
     const raw = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
     let changed = false;
+    const now = Date.now();
     for (const item of raw) {
-      const pair = item.split(';')[0];
+      const parts = item.split(';');
+      const pair = parts[0];
       const idx = pair.indexOf('=');
       if (idx <= 0) continue;
       const name = pair.slice(0, idx).trim();
       const value = pair.slice(idx + 1).trim();
-      if (name && this.map.get(name) !== value) { this.map.set(name, value); changed = true; }
+      if (!name) continue;
+      let expired = !value;
+      for (const attr of parts.slice(1)) {
+        const eq = attr.indexOf('=');
+        if (eq <= 0) continue;
+        const k = attr.slice(0, eq).trim().toLowerCase();
+        const v = attr.slice(eq + 1).trim();
+        if (k === 'max-age') {
+          const sec = Number(v);
+          if (Number.isFinite(sec) && sec <= 0) expired = true;
+        } else if (k === 'expires') {
+          const ts = Date.parse(v);
+          if (Number.isFinite(ts) && ts <= now) expired = true;
+        }
+      }
+      if (expired) {
+        if (this.map.delete(name)) changed = true;
+      } else if (this.map.get(name) !== value) {
+        this.map.set(name, value);
+        changed = true;
+      }
     }
     return changed;
   }
@@ -133,8 +155,26 @@ function cacheTtlMsFor(url: string): number {
   if (/\/work\/stu-work|\/exam-ans\/exam\/phone\/examcode/.test(lower)) return 120_000;
   if (/\/v2\/apis\/active\/student\/activelist/.test(lower)) return 300_000;    // 课堂活动
   if (/getnotifylist/.test(lower)) return 300_000;                               // 通知列表
-  if (/\/knowledge\/cards/.test(lower)) return 180_000;
   return 0;
+}
+
+function isTrustedCookieHost(targetUrl: string, initialUrl: string): boolean {
+  try {
+    const u = new URL(targetUrl);
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'chaoxing.com' ||
+      host.endsWith('.chaoxing.com') ||
+      host === 'cldisk.com' ||
+      host.endsWith('.cldisk.com') ||
+      host === 'ananas.com' ||
+      host.endsWith('.ananas.com')
+    ) return true;
+    const init = new URL(initialUrl);
+    return (host === '127.0.0.1' || host === 'localhost') && u.origin === init.origin;
+  } catch {
+    return false;
+  }
 }
 
 function buildCacheKey(method: string, url: string, accountKey: string): string {
@@ -147,6 +187,8 @@ function getCachedResponse(key: string): ChaoxingResponse | null {
   const hit = httpResponseCache.get(key);
   if (!hit) return null;
   if (hit.expiresAt <= Date.now()) { httpResponseCache.delete(key); return null; }
+  httpResponseCache.delete(key);
+  httpResponseCache.set(key, hit);
   return { status: hit.status, finalUrl: hit.finalUrl, text: hit.text, headers: new Headers(hit.headerPairs) };
 }
 
@@ -398,7 +440,7 @@ export class ChaoxingClient {
       this.lastRequestAt = Date.now();
       const headers: Record<string, string> = browserHeaders(currentUrl, { mobile: opts.mobile, method, headers: opts.headers });
       const cookie = this.jar.header();
-      if (cookie) headers.Cookie = cookie;
+      if (cookie && isTrustedCookieHost(currentUrl, url)) headers.Cookie = cookie;
       let res: Response;
       try {
         res = await fetch(currentUrl, {
@@ -411,28 +453,35 @@ export class ChaoxingClient {
       } catch (error) {
         throw new ChaoxingError(`请求学习通失败：${(error as Error).message}`, { code: 'network' });
       }
-      this.notifyCookieChange(this.jar.addFromResponse(res));
+      // 只接收可信学习通域名的 Set-Cookie，避免跨域重定向目标污染全站 Cookie 罐。
+      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res));
       if ([301, 302, 303, 307, 308].includes(res.status)) {
+        void res.body?.cancel();
         if (redirect === maxRedirects) {
           return { status: res.status, finalUrl: currentUrl, text: '', headers: res.headers };
         }
         const location = res.headers.get('location');
         if (!location) throw new ChaoxingError(`学习通返回了无 Location 的重定向（${res.status}）`, { status: res.status });
         currentUrl = new URL(location, currentUrl).toString();
-        if (res.status === 303) { method = 'GET'; body = undefined; }
+        if ((res.status === 301 || res.status === 302) && method === 'POST') { method = 'GET'; body = undefined; }
+        else if (res.status === 303) { method = 'GET'; body = undefined; }
         if (currentUrl.includes('passport2.chaoxing.com') && !url.includes('passport2')) {
           throw new AuthError('学习通登录已失效，请重新绑定账号');
         }
         continue;
       }
       if (res.status === 429 || res.status === 503) {
+        void res.body?.cancel();
         const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'));
         noteRateLimit(res.status === 429 ? '学习通限流（429）' : '学习通暂时不可用（503）', { retryAfterMs });
         throw new ChaoxingError(res.status === 429 ? '学习通限流（429），稍后自动重试' : '学习通暂时不可用（503），稍后自动重试', {
           status: res.status, code: res.status === 429 ? 'rate_limited' : 'temporarily_unavailable', retryAfterMs,
         });
       }
-      if (res.status >= 500) throw new ChaoxingError(`学习通服务异常（HTTP ${res.status}）`, { status: res.status });
+      if (res.status >= 500) {
+        void res.body?.cancel();
+        throw new ChaoxingError(`学习通服务异常（HTTP ${res.status}）`, { status: res.status });
+      }
       const text = await res.text();
       if (this.minIntervalMs > 320) this.minIntervalMs = Math.max(320, this.minIntervalMs - 20);
       if (!opts.allowVerification) {
@@ -578,7 +627,7 @@ export class ChaoxingClient {
     const courses = parseCourseList(json);
     if (courses.length === 0) {
       // 兜底：会话可能仍有效但 JSON 结构变化
-      const retry = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1');
+      const retry = await this.request('https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&rss=1', { cache: 'bypass' });
       const retryCourses = (() => { try { return parseCourseList(JSON.parse(retry.text)); } catch { return []; } })();
       if (retryCourses.length === 0) {
         const ok = await this.validateSession();
@@ -749,26 +798,53 @@ export class ChaoxingClient {
         'sec-ch-ua-platform': '"Windows"',
       };
       const cookie = this.jar.header();
-      if (cookie) headers.Cookie = cookie;
+      if (cookie && isTrustedCookieHost(currentUrl, url)) headers.Cookie = cookie;
       let res: Response;
       try {
         res = await fetch(currentUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(25_000) });
       } catch (error) {
         throw new ChaoxingError(`图片下载失败：${(error as Error).message}`, { code: 'network' });
       }
-      this.notifyCookieChange(this.jar.addFromResponse(res));
+      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res));
       if ([301, 302, 303, 307, 308].includes(res.status)) {
+        void res.body?.cancel();
         const location = res.headers.get('location');
         if (!location) throw new ChaoxingError('图片重定向缺少地址', { status: res.status });
         currentUrl = new URL(location, currentUrl).toString();
         continue;
       }
-      if (!res.ok) throw new ChaoxingError(`图片下载失败（HTTP ${res.status}）`, { status: res.status });
+      if (!res.ok) {
+        void res.body?.cancel();
+        throw new ChaoxingError(`图片下载失败（HTTP ${res.status}）`, { status: res.status });
+      }
       const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const maxBytes = 8 * 1024 * 1024;
       const length = Number(res.headers.get('content-length') || 0);
-      if (length > 8 * 1024 * 1024) throw new ChaoxingError('题目图片超过 8MB 限制');
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length > 8 * 1024 * 1024) throw new ChaoxingError('题目图片超过 8MB 限制');
+      if (length > maxBytes) {
+        void res.body?.cancel();
+        throw new ChaoxingError('题目图片超过 8MB 限制');
+      }
+      let buffer: Buffer;
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            void reader.cancel();
+            throw new ChaoxingError('题目图片超过 8MB 限制');
+          }
+          chunks.push(value);
+        }
+        buffer = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+      } else {
+        buffer = Buffer.from(await res.arrayBuffer());
+        if (buffer.length > maxBytes) throw new ChaoxingError('题目图片超过 8MB 限制');
+      }
       const sniffed = buffer.subarray(0, 12).toString('hex').toLowerCase();
       let effective = /^image\//i.test(contentType) ? contentType : '';
       if (!effective) {

@@ -8,7 +8,7 @@ import { get, post } from '../api';
 import { useApp } from '../context';
 import type { DashboardData, Task, TimeBlock, TimetableLesson } from '../types';
 import {
-  countdownLabel, cx, formatDate, greeting, kindClass, kindLabel, localTime,
+  countdownLabel, cx, formatDate, greeting, kindClass, kindLabel, localTime, safeHttpUrl,
 } from '../utils';
 import TaskRow from '../components/TaskRow';
 import TaskDrawer from '../components/TaskDrawer';
@@ -133,8 +133,8 @@ export default function TodayPage() {
                 {focus.estimated_minutes ? <span>预计 {focus.estimated_minutes} 分钟</span> : null}
               </div>
               <div className="hero-actions">
-                {focus.url || focus.detail_url ? (
-                  <a className="btn btn-primary" href={focus.url || focus.detail_url} target="_blank" rel="noreferrer">去学习通完成 <ArrowRight size={15} /></a>
+                {safeHttpUrl(focus.url || focus.detail_url) ? (
+                  <a className="btn btn-primary" href={safeHttpUrl(focus.url || focus.detail_url)!} target="_blank" rel="noreferrer">去学习通完成 <ArrowRight size={15} /></a>
                 ) : (
                   <button className="btn btn-primary" onClick={() => setDrawerTask(focus.id)}>查看任务详情 <ArrowRight size={15} /></button>
                 )}
@@ -228,7 +228,7 @@ export default function TodayPage() {
                             {started && <span className="chip blue">正在进行</span>}
                             {past && b.status !== 'done' && <span className="chip ghost">已排时间已过</span>}
                             <div className="timeline-actions">
-                              {task?.url || task?.detail_url ? <a className="mini-icon-btn" href={task.url || task.detail_url} target="_blank" rel="noreferrer" title="打开原页面"><ArrowRight size={14} /></a> : null}
+                              {safeHttpUrl(task?.url || task?.detail_url) ? <a className="mini-icon-btn" href={safeHttpUrl(task?.url || task?.detail_url)!} target="_blank" rel="noreferrer" title="打开原页面"><ArrowRight size={14} /></a> : null}
                               {b.task_id && <button className="mini-icon-btn" title="查看任务" onClick={() => setDrawerTask(b.task_id)}><CheckCircle2 size={14} /></button>}
                             </div>
                           </div>

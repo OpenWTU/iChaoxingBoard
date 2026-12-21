@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -41,7 +42,9 @@ class MainActivity : Activity() {
     private var webView: WebView? = null
     private var statusView: TextView? = null
     private var retryButton: Button? = null
+    @Volatile
     private var destroyed = false
+    private var verifyDialog: AlertDialog? = null
     private var keepAlivePrompted = false
     private var waitingKeepAliveResult = false
     private val baseUrl = "http://127.0.0.1:${NodeService.PORT}"
@@ -305,7 +308,7 @@ class MainActivity : Activity() {
                 val host = uri.host.orEmpty()
                 val path = uri.path.orEmpty()
                 val isChaoxing = host == "chaoxing.com" || host.endsWith(".chaoxing.com")
-                val isVerification = isChaoxing && Regex("antispiderShowVerify|processVerify|verify|captcha|slider|face", RegexOption.IGNORE_CASE).containsMatchIn(path)
+                val isVerification = isChaoxing && Regex("antispiderShowVerify|processVerify|verifyCode|captcha|/verify\\b|/slider\\b|faceVerify", RegexOption.IGNORE_CASE).containsMatchIn(path)
                 if (isVerification) {
                     // 绝不让主 WebView 直接打开验证页（它没有 Node 的 Cookie，会 404）。
                     val id = uri.fragment?.substringAfter("study_verification_id=", "")?.substringBefore('&').orEmpty()
@@ -325,7 +328,7 @@ class MainActivity : Activity() {
                         <body style="font-family:sans-serif;background:#f6f4ee;color:#1d2433;padding:32px;line-height:1.7">
                         <h2>前端暂时没有响应</h2>
                         <p>本地 Node 后端可能仍在启动，稍等几秒后重试。</p>
-                        <p style="color:#697386;font-size:13px">${error?.description ?: ""}</p>
+                        <p style="color:#697386;font-size:13px">${TextUtils.htmlEncode(error?.description?.toString() ?: "")}</p>
                         <button onclick="location.href='$baseUrl/'" style="padding:12px 18px;border:0;border-radius:12px;background:#4054d6;color:white;font-size:15px">重新加载</button>
                         </body></html>
                     """.trimIndent()
@@ -347,7 +350,11 @@ class MainActivity : Activity() {
     inner class NativeBridge {
         @JavascriptInterface
         fun openVerification(url: String, id: String) {
-            runOnUiThread { showVerificationDialog(url, id) }
+            runOnUiThread {
+                val current = webView?.url.orEmpty()
+                if (!current.startsWith(baseUrl)) return@runOnUiThread
+                showVerificationDialog(url, id)
+            }
         }
     }
 
@@ -371,7 +378,9 @@ class MainActivity : Activity() {
 
     private fun showVerificationDialog(url: String, id: String) {
         if (destroyed || isFinishing) return
-        if (!url.startsWith("https://")) return
+        val parsed = try { Uri.parse(url) } catch (_: Throwable) { null } ?: return
+        val parsedHost = parsed.host?.lowercase().orEmpty()
+        if (parsed.scheme != "https" || !(parsedHost == "chaoxing.com" || parsedHost.endsWith(".chaoxing.com"))) return
         Thread({
             val cookie = try {
                 val body = LocalApi.get("/api/android/cookies", 3000)
@@ -412,8 +421,8 @@ class MainActivity : Activity() {
                 for (pair in cookie.split(';')) {
                     val idx = pair.indexOf('=')
                     if (idx <= 0) continue
-                    val name = pair.substring(0, idx).trim()
-                    val value = pair.substring(idx + 1).trim()
+                    val name = pair.substring(0, idx).trim().replace(Regex("[;\r\n]"), "")
+                    val value = pair.substring(idx + 1).trim().replace(Regex("[;\r\n]"), "")
                     if (name.isBlank()) continue
                     for (target in cookieTargets) {
                         try {
@@ -460,6 +469,7 @@ class MainActivity : Activity() {
                                 JSONObject(res ?: "").optBoolean("ok", false)
                             } catch (_: Throwable) { false }
                             runOnUiThread {
+                                if (destroyed || isFinishing || !dialog.isShowing) return@runOnUiThread
                                 if (ok) {
                                     dialog.dismiss()
                                     webView?.reload()
@@ -471,8 +481,13 @@ class MainActivity : Activity() {
                     }
                 }
                 dialog.setOnDismissListener {
+                    if (verifyDialog === dialog) verifyDialog = null
+                    try { dialogWeb.stopLoading() } catch (_: Throwable) { /* ignore */ }
+                    try { dialogWeb.loadUrl("about:blank") } catch (_: Throwable) { /* ignore */ }
                     try { dialogWeb.destroy() } catch (_: Throwable) { /* ignore */ }
                 }
+                try { verifyDialog?.dismiss() } catch (_: Throwable) { /* ignore */ }
+                verifyDialog = dialog
                 dialog.show()
                 dialogWeb.loadUrl(url)
             }
@@ -485,6 +500,8 @@ class MainActivity : Activity() {
     }
 
     private fun openExternal(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return true
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
             true
@@ -522,8 +539,17 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
-        webView?.destroy()
+        try { verifyDialog?.dismiss() } catch (_: Throwable) { /* ignore */ }
+        verifyDialog = null
+        val view = webView
         webView = null
+        if (view != null) {
+            try { view.removeJavascriptInterface("StudyNative") } catch (_: Throwable) { /* ignore */ }
+            try { view.stopLoading() } catch (_: Throwable) { /* ignore */ }
+            try { view.loadUrl("about:blank") } catch (_: Throwable) { /* ignore */ }
+            try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Throwable) { /* ignore */ }
+            try { view.destroy() } catch (_: Throwable) { /* ignore */ }
+        }
         super.onDestroy()
     }
 }

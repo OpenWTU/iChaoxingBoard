@@ -27,9 +27,19 @@ function cookieList(): Array<{ name: string; value: string; domain: string; path
     .map(([name, value]) => ({ name, value: String(value), domain: '.chaoxing.com', path: '/', secure: true }));
 }
 
+const openingWindows = new Map<string, Promise<{ ok: boolean; message: string }>>();
+
 export async function openVerificationInBrowser(sessionId: string, verifyUrl: string): Promise<{ ok: boolean; message: string }> {
   const existing = windows.get(sessionId);
   if (existing) return { ok: true, message: '验证窗口已打开，请在该窗口完成验证' };
+  const pending = openingWindows.get(sessionId);
+  if (pending) return pending;
+  const task = openVerificationInBrowserInternal(sessionId, verifyUrl).finally(() => openingWindows.delete(sessionId));
+  openingWindows.set(sessionId, task);
+  return task;
+}
+
+async function openVerificationInBrowserInternal(sessionId: string, verifyUrl: string): Promise<{ ok: boolean; message: string }> {
   if (!/^https:\/\//i.test(verifyUrl)) return { ok: false, message: '验证地址无效' };
   const exe = findBrowserExecutable();
   if (!exe) return { ok: false, message: '未找到本机 Chrome/Edge，无法打开验证窗口；请安装浏览器后重试' };
@@ -58,9 +68,9 @@ export async function openVerificationInBrowser(sessionId: string, verifyUrl: st
       if (child.exitCode !== null) throw new Error(`浏览器启动失败（退出码 ${child.exitCode}）`);
       if (fs.existsSync(portFile)) {
         const [port] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
-        if (port) {
+        if (port && /^\d+$/.test(port)) {
           try {
-            const ver = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json()) as { webSocketDebuggerUrl?: string };
+            const ver = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()) as { webSocketDebuggerUrl?: string };
             if (ver?.webSocketDebuggerUrl) { wsUrl = ver.webSocketDebuggerUrl; break; }
           } catch { /* retry */ }
         }
@@ -84,7 +94,10 @@ export async function openVerificationInBrowser(sessionId: string, verifyUrl: st
     const activeChild = child;
     activeChild.once('exit', () => {
       const item = windows.get(sessionId);
-      if (item && item.child === activeChild) windows.delete(sessionId);
+      if (item && item.child === activeChild) {
+        windows.delete(sessionId);
+        try { fs.rmSync(item.userDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
     });
     return { ok: true, message: '已打开验证窗口，请在该窗口完成验证后回到课序点击“我已完成验证，继续”' };
   } catch (error) {

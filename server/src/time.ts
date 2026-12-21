@@ -77,14 +77,13 @@ export function localHourMinute(iso: string): { dateKey: string; minutes: number
 }
 
 export function isoForLocal(dateKey: string, minutesFromMidnight: number): string {
-  const h = Math.floor(minutesFromMidnight / 60);
-  const m = minutesFromMidnight % 60;
-  return new Date(`${dateKey}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00${TZ_OFFSET}`).toISOString();
+  const base = new Date(`${dateKey}T00:00:00${TZ_OFFSET}`).getTime();
+  return new Date(base + Math.round(minutesFromMidnight) * 60_000).toISOString();
 }
 
 export function floorToMinutes(date: Date, step = 15): Date {
   const ms = step * 60_000;
-  return new Date(Math.ceil(date.getTime() / ms) * ms);
+  return new Date(Math.floor(date.getTime() / ms) * ms);
 }
 
 export function isSameLocalDate(aIso: string, bIso: string): boolean {

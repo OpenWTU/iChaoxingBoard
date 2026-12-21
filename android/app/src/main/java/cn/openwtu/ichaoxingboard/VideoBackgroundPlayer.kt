@@ -22,6 +22,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * 后台无窗口挂课播放器：由常驻的 [NodeService] 驱动。
@@ -61,9 +62,9 @@ class VideoBackgroundPlayer(
 
     private var webView: WebView? = null
 
-    private var released = false
-    private var finished = false
-    private var resultPosted = false
+    @Volatile private var released = false
+    @Volatile private var finished = false
+    @Volatile private var resultPosted = false
     private var handlingQuiz = false
     private var quizAttempts = 0
 
@@ -75,10 +76,20 @@ class VideoBackgroundPlayer(
     private var speed = 1.0
     private var pageIndex = 0
     private var directMode = false
-    private var playedTo = 0.0
-    private var duration = 0.0
+    @Volatile private var playedTo = 0.0
+    @Volatile private var duration = 0.0
     private var reloadAttempts = 0
+    private var renderCrashCount = 0
     private var lastMessageAt = 0L
+
+    private fun runNetwork(task: () -> Unit) {
+        if (released) return
+        try {
+            network.execute(task)
+        } catch (_: RejectedExecutionException) {
+            // 释放阶段线程池已关闭，静默忽略。
+        }
+    }
 
     /**
      * 不挂载到窗口的 WebView 默认会被判断为不可见，重写可见性判断让 Chromium 继续调度媒体播放，
@@ -175,7 +186,6 @@ class VideoBackgroundPlayer(
              */
             override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 if (finished || released) return true
-                postLog("WebView 渲染进程被系统回收，正在重建播放页面恢复播放")
                 handler.post {
                     if (finished || released) return@post
                     if (webView === v) {
@@ -186,6 +196,12 @@ class VideoBackgroundPlayer(
                         } catch (_: Throwable) {
                             // ignore
                         }
+                        renderCrashCount++
+                        if (renderCrashCount > MAX_RENDER_CRASHES) {
+                            failResult("WebView 渲染进程连续崩溃 $renderCrashCount 次，已停止播放", playedTo, duration)
+                            return@post
+                        }
+                        postLog("WebView 渲染进程被系统回收（第 $renderCrashCount 次），正在重建播放页面恢复播放")
                         startPlayback()
                     }
                 }
@@ -230,7 +246,7 @@ class VideoBackgroundPlayer(
     }
 
     private fun requestConfig() {
-        network.execute {
+        runNetwork {
             val body = LocalApi.get("/api/android/video/requests/$requestId", 6000)
             handler.post {
                 if (finished || released) return@post
@@ -268,9 +284,10 @@ class VideoBackgroundPlayer(
         if (cookies != null) {
             val names = cookies.keys()
             while (names.hasNext()) {
-                val name = names.next()
+                val rawName = names.next()
+                val name = rawName.trim().replace(Regex("[;\r\n]"), "")
                 if (name.isBlank()) continue
-                val value = cookies.optString(name, "")
+                val value = cookies.optString(rawName, "").trim().replace(Regex("[;\r\n]"), "")
                 try {
                     cookieManager.setCookie(
                         "https://mooc1.chaoxing.com/",
@@ -299,7 +316,7 @@ class VideoBackgroundPlayer(
             if (!allowed || host.startsWith("passport")) return
             val cookie = cookieManager.getCookie("https://mooc1.chaoxing.com/") ?: return
             if (!cookie.contains("_uid=") && !cookie.contains("UID=")) return
-            network.execute {
+            runNetwork {
                 try {
                     val body = JSONObject().apply { put("cookie", cookie) }
                     LocalApi.postJson("/api/android/video/cookies", body, 4000)
@@ -502,7 +519,8 @@ class VideoBackgroundPlayer(
             put("options", JSONArray(optList))
         }
         postLog("视频中途弹题出现（${optList.size} 个选项），正在请求 AI 辅助作答")
-        network.execute {
+        // 弹题请求最长 130s，单独起守护线程，避免阻塞 network 单线程队列里的进度与结果上报。
+        Thread({
             val answer = try {
                 val raw = LocalApi.postJson("/api/android/video/requests/$requestId/quiz", body, 130000)
                 JSONObject(raw ?: "").optString("answer", "").takeIf { it.isNotBlank() }
@@ -520,7 +538,7 @@ class VideoBackgroundPlayer(
                 postLog("视频弹题已回填（答案 $answer），等待页面验证")
                 handler.postDelayed({ handlingQuiz = false }, 3500)
             }
-        }
+        }, "video-bg-quiz").apply { isDaemon = true }.start()
     }
 
     /**
@@ -532,6 +550,7 @@ class VideoBackgroundPlayer(
         if (reloadAttempts >= MAX_RELOAD_ATTEMPTS) return false
         reloadAttempts++
         postLog("$reason，第 $reloadAttempts 次自动重新加载章节页恢复播放")
+        handlingQuiz = false
         directMode = false
         pageIndex = 0
         lastMessageAt = System.currentTimeMillis()
@@ -542,7 +561,7 @@ class VideoBackgroundPlayer(
     private fun postLog(line: String) {
         val text = line.trim()
         if (text.isEmpty() || released) return
-        network.execute {
+        runNetwork {
             try {
                 val body = JSONObject().apply { put("log", text.take(180)) }
                 LocalApi.postJson("/api/android/video/requests/$requestId/progress", body)
@@ -554,7 +573,7 @@ class VideoBackgroundPlayer(
 
     private fun postProgress(pct: Double, cur: Double, dur: Double) {
         if (resultPosted || released) return
-        network.execute {
+        runNetwork {
             try {
                 val body = JSONObject().apply {
                     put("percent", if (pct.isFinite()) pct else 0.0)
@@ -613,7 +632,7 @@ class VideoBackgroundPlayer(
             put("playedTo", Math.round(played))
             put("duration", Math.round(dur))
         }
-        network.execute {
+        runNetwork {
             try {
                 LocalApi.postJson("/api/android/video/requests/$requestId/result", body, 4000)
             } catch (_: Throwable) {
@@ -686,6 +705,7 @@ class VideoBackgroundPlayer(
 
     companion object {
         private const val MAX_RELOAD_ATTEMPTS = 2
+        private const val MAX_RENDER_CRASHES = 3
         private const val SILENCE_RELOAD_MS = 100_000L
         private val VERIFY_URL_RE = Regex(
             "antispiderShowVerify|processVerify|verifyCode|captcha|/verify\\b",

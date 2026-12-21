@@ -122,7 +122,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.0.3` / versionCode `5`（2026-12-20 重打包：包含测验随机选项/作业题数兜底等最新服务端修复；适配 Android 11 的 Chromium 83 WebView：flex gap 运行时回退、inset/color-mix/aspect-ratio CSS 回退、登录后同步完成自动刷新页面；手机与桌面并发统一为自动化 4 / 视频 4，遇到 429/503/验证码自动降档暂停并逐步恢复，自动化任务限流自动重新排队重试）
+- versionName `2.0.4` / versionCode `6`（2026-12-21 合并全量审计更新：52 个源码文件的安全/稳定性/兼容性修复，包括 Cookie 域校验与防泄漏、图片下载 SSRF 防护、重定向与二进制流上限、验证码提交域校验、JNI/JNI 引用/生命周期安全、明文 HTTP 仅限本机、播放器稳定性、前端表单/竞态/外链协议校验等；并保留 2.0.3 的 WebView 83 兼容、并发 4/4 与限流自适应降档）
 
 
 ## PR #2 视频桥安全与并发补充

@@ -76,10 +76,14 @@ export function enqueueAllChapters(courseId?: string): number {
 }
 
 function appendLog(jobId: number, line: string): void {
-  const job = get<AutomationJob>('SELECT * FROM automation_jobs WHERE id = ?', jobId);
-  if (!job) return;
-  const log = `${job.log || ''}${job.log ? '\n' : ''}[${new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}] ${line}`;
-  run('UPDATE automation_jobs SET log = ?, message = ? WHERE id = ?', log.slice(-20000), line.slice(0, 180), jobId);
+  const stamped = `[${new Date().toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}] ${line}`;
+  run(
+    `UPDATE automation_jobs
+     SET log = substr(CASE WHEN log IS NULL OR log = '' THEN ? ELSE log || char(10) || ? END, -20000),
+         message = ?
+     WHERE id = ?`,
+    stamped, stamped, line.slice(0, 180), jobId,
+  );
 }
 
 function jobProgress(jobId: number, progress: number): void {

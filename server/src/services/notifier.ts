@@ -117,10 +117,14 @@ export async function sendOutbound(title: string, body: string, opts: { urgent?:
         auth: settings.email.user ? { user: settings.email.user, pass: settings.email.pass } : undefined,
         connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000,
       });
-      await transport.sendMail({
-        from: settings.email.user || settings.email.to,
-        to: settings.email.to, subject: `课序 · ${title}`, text: body || title,
-      });
+      try {
+        await transport.sendMail({
+          from: settings.email.user || settings.email.to,
+          to: settings.email.to, subject: `课序 · ${title}`, text: body || title,
+        });
+      } finally {
+        transport.close();
+      }
       results.push({ channel: 'email', ok: true });
     } catch (e) { results.push({ channel: 'email', ok: false, error: (e as Error).message }); }
   }

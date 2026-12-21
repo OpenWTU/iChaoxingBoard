@@ -1,8 +1,8 @@
 import { Check, ClipboardCheck, Cpu, ExternalLink, Pin, MoreHorizontal } from 'lucide-react';
 import type { Task } from '../types';
 import { useApp } from '../context';
-import { patch } from '../api';
-import { countdownLabel, cx, formatDate, kindClass, kindLabel } from '../utils';
+import { patch, post } from '../api';
+import { countdownLabel, cx, formatDate, kindClass, kindLabel, safeHttpUrl } from '../utils';
 
 interface Props {
   task: Task;
@@ -11,7 +11,7 @@ interface Props {
 }
 
 export default function TaskRow({ task, onOpen }: Props) {
-  const { bump, toast, syncNow } = useApp();
+  const { bump, toast } = useApp();
   const completed = Boolean(task.completed);
   const toggle = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -28,17 +28,13 @@ export default function TaskRow({ task, onOpen }: Props) {
       bump();
     } catch (err) { toast((err as Error).message, 'error'); }
   };
-  const hasLink = Boolean(task.url || task.detail_url);
+  const safeUrl = safeHttpUrl(task.url || task.detail_url);
   const checkDraft = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const res = await fetch('/api/automation/enqueue', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ taskId: task.id, action: 'check' }),
-      });
-      if (!res.ok) throw new Error('检查入队失败');
+      await post('/automation/enqueue', { taskId: task.id, action: 'check' });
       toast('草稿检查已加入队列', 'success'); bump();
-    } catch { toast('加入检查队列失败', 'error'); }
+    } catch (err) { toast((err as Error).message || '加入检查队列失败', 'error'); }
   };
   return (
     <div className={cx('task-row', completed && 'done')}>
@@ -70,8 +66,8 @@ export default function TaskRow({ task, onOpen }: Props) {
           {(task.kind === 'chapter' || task.kind === 'homework' || task.kind === 'exam') && !completed && (
             <button className="mini-icon-btn hide-mobile" title={task.kind === 'exam' ? 'AI 自动考试（按设置自动交卷）' : task.kind === 'homework' ? 'AI 作答并保存（不自动提交）' : '自动处理这一章（测验只保存草稿）'} onClick={async (e) => {
               e.stopPropagation();
-              try { await fetch('/api/automation/enqueue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ taskId: task.id }) }); toast('已加入自动化队列', 'success'); bump(); }
-              catch { toast('加入队列失败', 'error'); }
+              try { await post('/automation/enqueue', { taskId: task.id }); toast('已加入自动化队列', 'success'); bump(); }
+              catch (err) { toast((err as Error).message || '加入队列失败', 'error'); }
             }}><Cpu size={14} /></button>
           )}
           {task.kind === 'homework' && !completed && (
@@ -79,8 +75,8 @@ export default function TaskRow({ task, onOpen }: Props) {
               <ClipboardCheck size={14} />
             </button>
           )}
-          {hasLink && (
-            <a className="mini-icon-btn hide-mobile" href={task.url || task.detail_url} target="_blank" rel="noreferrer" title="打开学习通原页面" onClick={(e) => e.stopPropagation()}>
+          {safeUrl && (
+            <a className="mini-icon-btn hide-mobile" href={safeUrl} target="_blank" rel="noreferrer" title="打开学习通原页面" onClick={(e) => e.stopPropagation()}>
               <ExternalLink size={14} />
             </a>
           )}

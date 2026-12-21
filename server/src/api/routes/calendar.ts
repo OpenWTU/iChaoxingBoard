@@ -10,8 +10,9 @@ const router = calendarRouter;
 router.get('/calendar', (req, res) => {
   const month = String(req.query.month || localDateKey().slice(0, 7));
   if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: 'month 格式需为 YYYY-MM' });
-  const start = new Date(`${month}-01T00:00:00+08:00`);
   const [y, m] = month.split('-').map(Number);
+  if (m < 1 || m > 12) return res.status(400).json({ error: 'month 月份需在 01–12 之间' });
+  const start = new Date(`${month}-01T00:00:00+08:00`);
   const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
   const end = new Date(`${nextMonth}-01T00:00:00+08:00`);
   const tasks = all<TaskRow>(`

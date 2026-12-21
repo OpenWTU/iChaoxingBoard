@@ -35,17 +35,23 @@ export function startServer() {
     startReminderLoop(60_000);
     startAutomationLoop(5000);
     syncTimer = setInterval(maybeAutoSync, 60_000);
-    setTimeout(maybeAutoSync, 5000);
+    startupSyncTimer = setTimeout(maybeAutoSync, 5000);
+    startupSyncTimer.unref?.();
     logActivity('system', `服务启动 v${APP_VERSION}`);
   });
 
+  let startupSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`\n[${APP_NAME}] ${signal}, shutting down...`);
     if (syncTimer) clearInterval(syncTimer);
+    if (startupSyncTimer) clearTimeout(startupSyncTimer);
     stopReminderLoop();
     stopAutomationLoop();
     server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000);
+    setTimeout(() => process.exit(0), 3000).unref?.();
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

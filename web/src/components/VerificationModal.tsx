@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { get, post } from '../api';
 import { useApp } from '../context';
+import { safeHttpUrl } from '../utils';
 
 interface VerificationInfo {
   id: string;
@@ -48,7 +49,10 @@ export default function VerificationModal() {
   const isImageCaptcha = kind === 'captcha';
   const kindLabel = KIND_LABELS[kind] || '安全验证';
 
+  const pollInFlightRef = useRef(false);
   const poll = useCallback(async () => {
+    if (pollInFlightRef.current || document.visibilityState === 'hidden') return;
+    pollInFlightRef.current = true;
     try {
       const res = await get<{ verification: VerificationInfo | null }>('/verification/pending');
       setVerification(res.verification);
@@ -59,6 +63,8 @@ export default function VerificationModal() {
       }
     } catch {
       // 轮询失败不打断页面；下一轮继续。
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, []);
 
@@ -124,12 +130,17 @@ export default function VerificationModal() {
 
   const openVerificationPage = async () => {
     if (!verification) return;
+    const safeVerifyUrl = safeHttpUrl(verification.verifyUrl);
+    if (!safeVerifyUrl) {
+      setError('验证页面地址无效，请刷新或取消验证');
+      return;
+    }
     const native = window.StudyNative?.openVerification;
     if (typeof native === 'function') {
-      try { native(verification.verifyUrl, verification.id); return; } catch { /* fall back */ }
+      try { native(safeVerifyUrl, verification.id); return; } catch { /* fall back */ }
     }
     const marker = `study_verification_id=${encodeURIComponent(verification.id)}`;
-    const target = verification.verifyUrl + (verification.verifyUrl.includes('#') ? '&' : '#') + marker;
+    const target = safeVerifyUrl + (safeVerifyUrl.includes('#') ? '&' : '#') + marker;
     const isAndroid = /Android/i.test(navigator.userAgent || '');
     if (isAndroid) {
       // Android 主 WebView 会拦截该地址并改用带 Cookie 的应用内验证 WebView。

@@ -47,8 +47,12 @@ router.post('/automation/homework/:taskId/submit', async (req, res) => {
 router.post('/automation/jobs/:id/cancel', (req, res) => {
   const job = get<any>('SELECT * FROM automation_jobs WHERE id = ?', req.params.id);
   if (!job) return res.status(404).json({ error: '任务不存在' });
-  if (job.status === 'queued' || job.status === 'running') {
-    run("UPDATE automation_jobs SET status = 'cancelled', message = ?, finished_at = ? WHERE id = ?", '已取消', nowIso(), job.id);
+  if (job.status === 'queued' || job.status === 'running' || job.status === 'waiting_verification') {
+    const now = nowIso();
+    run("UPDATE automation_jobs SET status = 'cancelled', message = ?, finished_at = ? WHERE id = ?", '已取消', now, job.id);
+    if (job.status === 'waiting_verification') {
+      run("UPDATE verification_sessions SET status = 'cancelled', message = ?, updated_at = ? WHERE job_id = ? AND status = 'pending'", '自动化任务已取消', now, job.id);
+    }
     const cancelledVideos = cancelAndroidVideosForJob(Number(job.id), '自动化任务已取消');
     const aborted = abortAutomationJob(Number(job.id));
     return res.json({ ok: true, cancelledVideos, aborted });

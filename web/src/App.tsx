@@ -22,14 +22,24 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('study-theme');
-    if (saved === 'dark' || saved === 'light') return saved;
+    try {
+      const saved = localStorage.getItem('study-theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch { /* ignore storage restrictions */ }
     return 'light';
   });
+  const mountedRef = useRef(true);
+  const syncingRef = useRef(false);
+  const lastAuthToastAtRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem('study-theme', theme);
+    try { localStorage.setItem('study-theme', theme); } catch { /* ignore */ }
   }, [theme]);
 
   const loadAccount = useCallback(async () => {
@@ -50,8 +60,11 @@ export default function App() {
   useEffect(() => {
     if (!account?.bound) return;
     let stopped = false;
+    let inFlight = false;
     let unboundChecks = 0;
     const check = async () => {
+      if (stopped || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const data = await get<{ bound: boolean }>('/account');
         if (data.bound) { unboundChecks = 0; return; }
@@ -59,6 +72,7 @@ export default function App() {
         unboundChecks += 1;
         if (!stopped && unboundChecks >= 2) setAccount({ bound: false, username: '' });
       } catch { /* 网络短暂失败不强制退出 */ }
+      finally { inFlight = false; }
     };
     const timer = window.setInterval(() => { void check(); }, 12_000);
     const onFocus = () => { void check(); };
@@ -81,14 +95,17 @@ export default function App() {
   }, []);
 
   const syncNow = useCallback(async () => {
-    if (syncing) return;
+    if (syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
     try {
       await post('/sync');
       // 等服务端写入本轮 run 记录并完成
       await new Promise((r) => setTimeout(r, 800));
       for (let i = 0; i < 90; i++) {
+        if (!mountedRef.current) return;
         const status = await get<any>('/sync/status');
+        if (!mountedRef.current) return;
         if (!status.inFlight && status.latest) {
           if (status.latest.status === 'failed') {
             const message = String(status.latest.error || '请稍后再试');
@@ -105,13 +122,14 @@ export default function App() {
         }
         await new Promise((r) => setTimeout(r, 1500));
       }
-      toast('同步仍在进行，稍后刷新即可看到结果', 'info');
+      if (mountedRef.current) toast('同步仍在进行，稍后刷新即可看到结果', 'info');
     } catch (err) {
-      toast((err as Error).message || '同步失败', 'error');
+      if (mountedRef.current) toast((err as Error).message || '同步失败', 'error');
     } finally {
-      setSyncing(false);
+      syncingRef.current = false;
+      if (mountedRef.current) setSyncing(false);
     }
-  }, [bump, syncing, toast]);
+  }, [bump, toast]);
 
   // 首次登录/后台同步完成后主动刷新页面：此前首页不会感知同步结束，
   // 新绑定账号后明明已有待办却一直显示“待办 0 / 任务清空”，要切换页面才恢复。
@@ -119,7 +137,10 @@ export default function App() {
   useEffect(() => {
     if (!account?.bound) return;
     let stopped = false;
+    let inFlight = false;
     const check = async () => {
+      if (stopped || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
       try {
         const status = await get<any>('/sync/status');
         if (stopped) return;
@@ -137,6 +158,8 @@ export default function App() {
         }
       } catch {
         /* 本地服务短暂不可用时静默重试 */
+      } finally {
+        inFlight = false;
       }
     };
     void check();
@@ -156,7 +179,11 @@ export default function App() {
     const onAuthRequired = (event: Event) => {
       const message = (event as CustomEvent<{ message?: string }>).detail?.message || '学习通登录已过期，请重新扫码或登录';
       setAccount({ bound: false, username: '' });
-      toast(message, 'error');
+      const now = Date.now();
+      if (now - lastAuthToastAtRef.current > 5000) {
+        lastAuthToastAtRef.current = now;
+        toast(message, 'error');
+      }
     };
     window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
     return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);

@@ -255,7 +255,12 @@ export interface ExamHooks {
  * 逐题保存 -> 全部题目完成并确认交卷。
  */
 export async function processExam(client: ChaoxingClient, task: TaskRow, hooks: ExamHooks): Promise<void> {
-  const url = new URL(task.url || task.detail_url || '');
+  let url: URL;
+  try {
+    url = new URL(task.url || task.detail_url || '');
+  } catch {
+    throw new ManualRequired('考试任务链接缺失或格式无效，请在学习通原页面进入');
+  }
   const course = task.course_id ? get<CourseRow>('SELECT * FROM courses WHERE id = ?', task.course_id) : undefined;
   const courseId = url.searchParams.get('courseId') || course?.source_id || '';
   const classId = url.searchParams.get('classId') || url.searchParams.get('clazzId') || course?.class_id || '';
@@ -290,6 +295,10 @@ export async function processExam(client: ChaoxingClient, task: TaskRow, hooks: 
     throw new ManualRequired(`考试入口校验失败：${String(checkJson.msg || cleanText(check.text).slice(0, 160) || '未知响应')}`);
   }
   const jumpUrl = new URL(notes.jumpTpl, notesUrl);
+  const jumpHost = jumpUrl.hostname.toLowerCase();
+  if (jumpUrl.protocol !== 'https:' || (jumpHost !== 'chaoxing.com' && !jumpHost.endsWith('.chaoxing.com'))) {
+    throw new ManualRequired('考试跳转地址不在受信任的学习通域名内，已拦截');
+  }
   const enc = String(checkJson.enc);
   // 页面里的 enc=? 占位符在实际地址中是查询参数，直接覆盖加密参数。
   jumpUrl.searchParams.set('enc', enc);

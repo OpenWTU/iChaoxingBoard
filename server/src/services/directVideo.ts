@@ -221,7 +221,7 @@ export async function playVideoDirect(opts: DirectVideoOptions): Promise<DirectV
         if (error instanceof VerificationRequiredError) throw error;
         log(`视频状态刷新失败：${(error as Error).message}`);
       }
-      result = await report(seconds);
+      result = await report(seconds, isdrag);
       if (result.passed) return true;
       if (result.status === 403) log(`视频上报 403 重试仍未通过：${result.message}`);
     }

@@ -17,15 +17,14 @@ export function loadPointStates(taskId: string): Record<string, string> {
 
 /** 写入单个任务点状态；attempts 累加，便于观察反复失败的点。 */
 export function savePointState(taskId: string, result: ChapterPointResult): void {
-  const existing = get<{ attempts: number }>('SELECT attempts FROM chapter_points WHERE task_id = ? AND point_key = ?', taskId, result.key);
   run(
     `INSERT INTO chapter_points(task_id, point_key, label, status, message, attempts, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, 1, ?)
      ON CONFLICT(task_id, point_key) DO UPDATE SET
        label = excluded.label, status = excluded.status, message = excluded.message,
-       attempts = excluded.attempts, updated_at = excluded.updated_at`,
+       attempts = chapter_points.attempts + 1, updated_at = excluded.updated_at`,
     taskId, result.key, result.label, result.outcome, (result.message || '').slice(0, 300),
-    (existing?.attempts || 0) + 1, nowIso(),
+    nowIso(),
   );
 }
 

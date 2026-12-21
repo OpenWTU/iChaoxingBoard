@@ -41,6 +41,7 @@ export async function bindChaoxingAccount(username: string, password: string): P
 export async function importCookie(cookie: string): Promise<ChaoxingClient> {
   const client = new ChaoxingClient({ cookies: cookie });
   if (!(await client.validateSession())) throw new AuthError('这段 Cookie 已失效，请从已登录的学习通网页重新复制');
+  vault.delete('chaoxingAccount');
   clearAuthExpired();
   saveSession(client);
   attachPersistence(client);
@@ -147,6 +148,7 @@ export async function pollQrLogin(id: string): Promise<QrLoginPollResult> {
       if (!(await entry.client.validateSession())) {
         throw new AuthError('扫码登录后会话校验失败，请重新扫码或改用 Cookie 登录');
       }
+      vault.delete('chaoxingAccount');
       clearAuthExpired();
       saveSession(entry.client);
       attachPersistence(entry.client);

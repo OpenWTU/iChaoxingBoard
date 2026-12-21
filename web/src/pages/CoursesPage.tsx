@@ -4,7 +4,7 @@ import { ArrowUpRight, BookOpen, GraduationCap, Trophy } from 'lucide-react';
 import { get, patch } from '../api';
 import { useApp } from '../context';
 import type { Course } from '../types';
-import { formatDate, percent, rankPercentLabel } from '../utils';
+import { formatDate, rankPercentLabel } from '../utils';
 import { PageHeader } from '../components/ui';
 
 export default function CoursesPage() {
@@ -12,7 +12,7 @@ export default function CoursesPage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
 
   const load = useCallback(() => {
     setLoading(true); setError('');
@@ -24,14 +24,16 @@ export default function CoursesPage() {
 
   const togglePlan = async (course: Course) => {
     const next = !Boolean(course.auto_plan_enabled);
-    setBusyId(course.id);
+    setBusyIds((prev) => { const s = new Set(prev); s.add(course.id); return s; });
     try {
       const res = await patch<any>(`/courses/${encodeURIComponent(course.id)}`, { autoPlanEnabled: next });
       if (next) toast(`已开启《${course.name}》自动排程${res.result?.plannedBlocks ? `，新排入 ${res.result.plannedBlocks} 个学习时段` : ''}`, 'success');
       else toast(`已关闭《${course.name}》自动排程，相关未开始时段已移除`, 'success');
       bump();
     } catch (e) { toast((e as Error).message, 'error'); }
-    finally { setBusyId(null); }
+    finally {
+      setBusyIds((prev) => { const s = new Set(prev); s.delete(course.id); return s; });
+    }
   };
 
   return (
@@ -97,12 +99,12 @@ export default function CoursesPage() {
                     <input
                       type="checkbox"
                       checked={Boolean(c.auto_plan_enabled)}
-                      disabled={busyId === c.id}
+                      disabled={busyIds.has(c.id)}
                       onChange={() => void togglePlan(c)}
                     />
                     <span>自动排程</span>
                   </label>
-                  <span className="toggle-hint">{busyId === c.id ? '保存中…' : c.auto_plan_enabled ? '已开启' : '默认关闭'}</span>
+                  <span className="toggle-hint">{busyIds.has(c.id) ? '保存中…' : c.auto_plan_enabled ? '已开启' : '默认关闭'}</span>
                 </div>
               </article>
             );

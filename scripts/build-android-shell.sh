@@ -13,7 +13,12 @@ bash scripts/prepare-android-node-runtime.sh
 
 echo "[4/4] 构建 Android APK…"
 cd android
-GRADLE_BIN="${GRADLE_BIN:-gradle}"
-"$GRADLE_BIN" :app:assembleRelease --no-daemon
+if [ -n "${GRADLE_BIN:-}" ]; then
+  "$GRADLE_BIN" :app:assembleRelease --no-daemon
+elif [ -x "./gradlew" ]; then
+  ./gradlew :app:assembleRelease --no-daemon
+else
+  gradle :app:assembleRelease --no-daemon
+fi
 
 echo "APK: android/app/build/outputs/apk/release/app-release.apk"

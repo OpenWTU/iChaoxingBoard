@@ -110,17 +110,19 @@
   patchVisibility(document, window);
 
   // ---------- 视频弹题 / 反爬 / 真实回跳检测（只做页面事实判断，不盲选） ----------
-  function pageDocs(win, depth) {
+  function pageDocs(win, depth, seen) {
     if (!win || (depth || 0) > 4) return [];
+    var visited = seen || [];
     var out = [];
     var d = null;
     try { d = win.document; } catch (e) { return out; }
-    if (!d) return out;
+    if (!d || visited.indexOf(d) >= 0) return out;
+    visited.push(d);
     out.push(d);
     var frames = [];
     try { frames = d.querySelectorAll('iframe,frame'); } catch (e) {}
     for (var i = 0; i < frames.length; i++) {
-      try { if (frames[i].contentWindow) out = out.concat(pageDocs(frames[i].contentWindow, (depth || 0) + 1)); } catch (e) {}
+      try { if (frames[i].contentWindow) out = out.concat(pageDocs(frames[i].contentWindow, (depth || 0) + 1, visited)); } catch (e) {}
     }
     return out;
   }
@@ -181,7 +183,9 @@
         if (/antispiderShowVerify|processVerify|verifyCode|captcha|\/verify\b/i.test(u)) return '页面跳转到验证/反爬地址：' + u.slice(0, 120);
         var body = String((docs[i].body && docs[i].body.innerText) || '');
         if (/(操作异常|检测到异常|访问过于频繁)/.test(body) && /(验证码|安全验证|滑块|请完成验证)/.test(body)) return '页面出现操作异常/验证码提示，需要人工处理';
-        if (/chapterVideoFaceQrMaskDiv/.test(body) || (/(人脸核验|人脸验证|人脸识别)/.test(body) && /(二维码|扫码)/.test(body))) return '页面出现人脸核验/扫码验证，需要人工处理';
+        var faceMask = null;
+        try { faceMask = docs[i].querySelector('#chapterVideoFaceQrMaskDiv'); } catch (e) {}
+        if ((faceMask && pageVisible(faceMask)) || (/(人脸核验|人脸验证|人脸识别)/.test(body) && /(二维码|扫码)/.test(body))) return '页面出现人脸核验/扫码验证，需要人工处理';
       } catch (e) {}
     }
     return '';
@@ -239,14 +243,14 @@
       try { found = quiz.root.querySelectorAll(QUIZ_OPTIONS[oi]); } catch (e) {}
       for (var i = 0; i < found.length; i++) if (pageVisible(found[i])) opts.push(found[i]);
     }
-    var ans = String(answer || '').toUpperCase();
-    var letters = [];
-    for (var k = 0; k < ans.length; k++) if (ans[k] >= 'A' && ans[k] <= 'Z' && letters.indexOf(ans[k]) < 0) letters.push(ans[k]);
+    var ans = String(answer || '').trim().toUpperCase();
     var picked = 0;
     if (ans === 'TRUE' || ans === 'FALSE') {
       var want = ans === 'TRUE' ? /对|正确|是|√|true/i : /错|错误|否|×|false/i;
       for (var j = 0; j < opts.length; j++) if (want.test(pageText(opts[j]))) { opts[j].click(); picked++; break; }
-    } else {
+    } else if (/^[A-Z](?:[,\s]*[A-Z])*$/.test(ans)) {
+      var letters = [];
+      for (var k = 0; k < ans.length; k++) if (ans[k] >= 'A' && ans[k] <= 'Z' && letters.indexOf(ans[k]) < 0) letters.push(ans[k]);
       for (var li = 0; li < letters.length; li++) {
         var idx = letters[li].charCodeAt(0) - 65;
         if (!opts[idx]) continue;
@@ -349,12 +353,15 @@
         XHR.prototype.send = function () {
           var xhr = this;
           try {
-            xhr.addEventListener('load', function () {
-              try {
-                var url = String(xhr.responseURL || xhr.__studyUrl || '');
-                if (url.indexOf('/multimedia/log') >= 0) onReport(xhr.responseText);
-              } catch (e) { /* ignore */ }
-            });
+            if (!xhr.__studyLoadBound) {
+              xhr.__studyLoadBound = true;
+              xhr.addEventListener('load', function () {
+                try {
+                  var url = String(xhr.responseURL || xhr.__studyUrl || '');
+                  if (url.indexOf('/multimedia/log') >= 0) onReport(xhr.responseText);
+                } catch (e) { /* ignore */ }
+              });
+            }
           } catch (e) { /* ignore */ }
           return origSend.apply(this, arguments);
         };
@@ -398,58 +405,6 @@
       } catch (e) { /* ignore */ }
     }
     return null;
-  }
-
-  function scanFrame(deadline) {
-    if (finished) return;
-    if (isLoginPage()) { failLogin(); return; }
-    var anti = findAntispiderMessage();
-    if (anti) { reportVerification(anti); return; }
-    var frame = findTargetFrame();
-    if (frame) {
-      onFrameFound(frame);
-      return;
-    }
-    if (Date.now() > deadline) {
-      post({ event: 'notfound', requestId: requestId });
-      return;
-    }
-    setTimeout(function () { scanFrame(deadline); }, 500);
-  }
-
-  function onFrameFound(frame) {
-    if (finished) return;
-    var w = null;
-    var d = null;
-    try { w = frame.contentWindow; } catch (e) { /* ignore */ }
-    try { d = frame.contentDocument || (w && w.document); } catch (e) { /* ignore */ }
-    if (!d) {
-      var src = '';
-      try { src = String(frame.getAttribute('src') || frame.src || ''); } catch (e) { /* ignore */ }
-      if (src && src.indexOf('http') === 0) {
-        finish({ event: 'direct', requestId: requestId, url: src });
-      } else {
-        fail('无法访问视频页面（跨域限制）');
-      }
-      return;
-    }
-    waitForVideo(d, w || d.defaultView || window, Date.now() + 20000);
-  }
-
-  function waitForVideo(doc, win, deadline) {
-    if (finished) return;
-    if (isLoginPage()) { failLogin(); return; }
-    var v = null;
-    try { v = doc.querySelector('video'); } catch (e) { /* ignore */ }
-    if (v) {
-      beginPlay(v, win, doc);
-      return;
-    }
-    if (Date.now() > deadline) {
-      fail('视频播放器未加载（未找到 video 元素）');
-      return;
-    }
-    setTimeout(function () { waitForVideo(doc, win, deadline); }, 500);
   }
 
   function beginPlay(v, win, doc) {
@@ -558,8 +513,8 @@
       } catch (e) { /* ignore */ }
     }
 
-    // 停滞（暂停 / 缓冲卡住 / 播放无响应）：先自动尝试恢复，持续 3 分钟仍无进展才交给原生侧重载章节页。
-    if (!ended && maxCurrent > 0 && now - lastAdvanceAt > STALL_SOFT_MS) {
+    // 停滞（暂停 / 缓冲卡住 / 播放无响应，含起播即卡在 0 秒）：先自动尝试恢复，持续 3 分钟仍无进展才交给原生侧重载章节页。
+    if (!ended && now - lastAdvanceAt > STALL_SOFT_MS) {
       var stalledFor = now - lastAdvanceAt;
       var readyState = Number(v.readyState) || 0;
       var reason = paused ? 'paused' : (readyState < 3 ? 'buffering' : 'unresponsive');

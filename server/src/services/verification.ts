@@ -168,10 +168,25 @@ async function probeSession(client?: ChaoxingClient): Promise<{ ok: boolean; ver
   }
 }
 
+function isAllowedVerifyActionUrl(targetUrl: string, verifyUrl: string): boolean {
+  try {
+    const u = new URL(targetUrl);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol === 'https:' && (host === 'chaoxing.com' || host.endsWith('.chaoxing.com'))) return true;
+    const base = new URL(verifyUrl);
+    return u.origin === base.origin && (host === '127.0.0.1' || host === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
 function parseFormAction(html: string, baseUrl: string): string {
   const m = String(html || '').match(/<form[^>]+action=["']([^"']+)["']/i);
   if (!m) return '';
-  try { return new URL(m[1], baseUrl).toString(); } catch { return ''; }
+  try {
+    const resolved = new URL(m[1], baseUrl).toString();
+    return isAllowedVerifyActionUrl(resolved, baseUrl) ? resolved : '';
+  } catch { return ''; }
 }
 
 function completeVerification(session: VerificationSession, now: string): VerificationSubmitResult {
@@ -241,26 +256,28 @@ export async function submitVerificationCode(id: string, code: string): Promise<
     actionUrl = parseFormAction(page.text, page.finalUrl || session.verifyUrl);
   } catch { /* fall back to unlockUrl */ }
   if (!actionUrl) actionUrl = session.unlockUrl;
-  if (!actionUrl) return { ok: false, message: '未能定位验证码提交地址，请重新处理任务' };
+  if (!actionUrl || !isAllowedVerifyActionUrl(actionUrl, session.verifyUrl)) {
+    return { ok: false, message: '未能定位安全的验证码提交地址，请重新处理任务' };
+  }
 
-  let submitMessage = '';
+  let submitError = '';
   try {
-    const res = await client.request(actionUrl, {
+    const actionOrigin = new URL(actionUrl).origin;
+    await client.request(actionUrl, {
       method: 'POST',
       body: new URLSearchParams({ app: '1', ucode: value }),
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         Referer: session.verifyUrl,
-        Origin: 'https://mooc1-api.chaoxing.com',
+        Origin: actionOrigin,
         'X-Requested-With': 'XMLHttpRequest',
       },
       retry: false,
       allowRedirect: true,
       allowVerification: true,
     });
-    submitMessage = String(res.text || '').slice(0, 200);
   } catch (error) {
-    submitMessage = (error as Error).message;
+    submitError = (error as Error).message;
   }
 
   const probe = await probeSession(client);
@@ -279,8 +296,11 @@ export async function submitVerificationCode(id: string, code: string): Promise<
     return { ok: false, message: probe.message || '学习通登录已失效，请重新登录', status: 'expired' };
   }
 
-  run('UPDATE verification_sessions SET attempts = attempts + 1, message = ?, updated_at = ? WHERE id = ?', probe.verification ? '验证码未通过，请重新输入' : (probe.message || '验证码未通过'), now, id);
-  return { ok: false, message: probe.verification ? '验证码未通过，请重新输入' : (probe.message || '验证码未通过，请稍后重试'), status: 'pending' };
+  const failMsg = submitError
+    ? `验证码提交失败（${submitError}），请重试`
+    : (probe.verification ? '验证码未通过，请重新输入' : (probe.message || '验证码未通过，请稍后重试'));
+  run('UPDATE verification_sessions SET attempts = attempts + 1, message = ?, updated_at = ? WHERE id = ?', failMsg, now, id);
+  return { ok: false, message: failMsg, status: 'pending' };
 }
 
 /**

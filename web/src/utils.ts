@@ -12,7 +12,22 @@ export function localDateKey(value?: string | Date): string {
 }
 
 export function localTime(value: string | Date): string {
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
+  const d = new Date(value);
+  if (!Number.isFinite(d.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+}
+
+export function safeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.toString();
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function formatDate(value: string | null | undefined, fmt = 'M月D日 HH:mm'): string {
@@ -39,7 +54,9 @@ export function daysFromNow(iso: string | null): number | null {
 export function countdownLabel(iso: string | null, completed = false): string {
   if (completed) return '已完成';
   if (!iso) return '无截止';
-  const diff = new Date(iso).getTime() - Date.now();
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '无截止';
+  const diff = ts - Date.now();
   if (diff <= 0) {
     const h = Math.max(1, Math.round(-diff / 3_600_000));
     return h >= 24 ? `逾期 ${Math.ceil(h / 24)} 天` : `已逾期 ${h} 小时`;

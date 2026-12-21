@@ -4,17 +4,19 @@ import { initializeDatabase } from './core/schema.ts';
 initializeDatabase(db);
 
 
-export function getSetting<T>(key: string, fallback: T): T {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
-  if (!row) return fallback;
-  try { return JSON.parse(row.value) as T; } catch { return fallback; }
-}
+const stmtCache = new Map<string, ReturnType<typeof db.prepare>>();
+const MAX_STMT_CACHE = 256;
 
-export function setSetting(key: string, value: unknown): void {
-  db.prepare(`
-    INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-  `).run(key, JSON.stringify(value), new Date().toISOString());
+function prepareCached(sql: string) {
+  let stmt = stmtCache.get(sql);
+  if (stmt) return stmt;
+  stmt = db.prepare(sql);
+  if (stmtCache.size >= MAX_STMT_CACHE) {
+    const oldest = stmtCache.keys().next().value;
+    if (oldest !== undefined) stmtCache.delete(oldest);
+  }
+  stmtCache.set(sql, stmt);
+  return stmt;
 }
 
 function isSqliteBusy(error: unknown): boolean {
@@ -35,16 +37,29 @@ function withBusyRetry<T>(fn: () => T, attempts = 6): T {
   throw lastError;
 }
 
+export function getSetting<T>(key: string, fallback: T): T {
+  const row = withBusyRetry(() => prepareCached('SELECT value FROM settings WHERE key = ?').get(key)) as { value: string } | undefined;
+  if (!row) return fallback;
+  try { return JSON.parse(row.value) as T; } catch { return fallback; }
+}
+
+export function setSetting(key: string, value: unknown): void {
+  withBusyRetry(() => prepareCached(`
+    INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(key, JSON.stringify(value), new Date().toISOString()));
+}
+
 export function all<T = any>(sql: string, ...params: any[]): T[] {
-  return withBusyRetry(() => db.prepare(sql).all(...params)) as T[];
+  return withBusyRetry(() => prepareCached(sql).all(...params)) as T[];
 }
 
 export function get<T = any>(sql: string, ...params: any[]): T | undefined {
-  return withBusyRetry(() => db.prepare(sql).get(...params)) as T | undefined;
+  return withBusyRetry(() => prepareCached(sql).get(...params)) as T | undefined;
 }
 
 export function run(sql: string, ...params: any[]): { changes: number; lastInsertRowid: number | bigint } {
-  return withBusyRetry(() => db.prepare(sql).run(...params));
+  return withBusyRetry(() => prepareCached(sql).run(...params));
 }
 
 /**

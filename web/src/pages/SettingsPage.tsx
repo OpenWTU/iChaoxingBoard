@@ -20,7 +20,7 @@ const DAY_ORDER = ['1', '2', '3', '4', '5', '6', '0'];
 interface PlannerResponse { settings: PlannerSettings; meta: any; blocks: any[]; unscheduled: any[]; }
 
 export default function SettingsPage() {
-  const { refreshKey, bump, toast, syncNow, syncing } = useApp();
+  const { bump, toast, syncNow, syncing } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const initial = searchParams.get('tab');
   const [tab, setTab] = useState(TABS.some((t) => t.key === initial) ? initial! : 'general');
@@ -75,9 +75,15 @@ export default function SettingsPage() {
     } catch (e) { setMessage((e as Error).message); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load, refreshKey]);
+  useEffect(() => { void load(); }, [load]);
 
-  const switchTab = (key: string) => { setTab(key); setMessage(''); searchParams.set('tab', key); setSearchParams(searchParams, { replace: true }); };
+  const switchTab = (key: string) => {
+    setTab(key);
+    setMessage('');
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', key);
+    setSearchParams(next, { replace: true });
+  };
 
   const saveGeneral = async () => {
     setSaving('general');
@@ -99,11 +105,13 @@ export default function SettingsPage() {
   };
 
   const saveAi = async () => {
+    const temperature = Number.isFinite(ai.temperature) ? Math.max(0, Math.min(2, ai.temperature)) : 0.1;
+    const requestTimeoutMs = Number.isFinite(ai.requestTimeoutMs) ? Math.max(5000, Math.min(600000, Math.round(ai.requestTimeoutMs))) : 120000;
     setSaving('ai');
     try {
       await patch('/settings/ai', {
         enabled: ai.enabled, endpoint: ai.endpoint, model: ai.model, autoSubmit: ai.autoSubmit,
-        thinking: ai.thinking, temperature: ai.temperature, requestTimeoutMs: ai.requestTimeoutMs,
+        thinking: ai.thinking, temperature, requestTimeoutMs,
         reviewTranscribeModel: ai.reviewTranscribeModel,
         reviewVerifyModel: ai.reviewVerifyModel,
         reviewArbitrateModel: ai.reviewArbitrateModel,
@@ -115,11 +123,13 @@ export default function SettingsPage() {
   };
 
   const saveNotify = async () => {
+    const portNum = Number(notify.email?.port);
+    const validPort = Number.isFinite(portNum) && portNum >= 1 && portNum <= 65535 ? Math.round(portNum) : 465;
     setSaving('notify');
     try {
       const body: any = {
         desktop: notify.desktop, quietStart: notify.quietStart, quietEnd: notify.quietEnd,
-        qmsgType: notify.qmsgType, email: notify.email,
+        qmsgType: notify.qmsgType, email: { ...notify.email, port: validPort },
       };
       for (const k of ['wecomWebhook', 'serverChanKey', 'qmsgKey', 'webhook']) if (notify[k]) body[k] = notify[k];
       await patch('/settings/notifications', body);
