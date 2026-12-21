@@ -42,7 +42,7 @@ filesDir/
 {
   "schema": 1,
   "channel": "stable",
-  "keyId": "prod-2026-01",
+  "keyId": "prod-2026-12",
   "runtime": {
     "version": "1.0.1",
     "versionCode": 1000001,
@@ -66,7 +66,7 @@ filesDir/
 {
   "schema": 1,
   "channel": "stable",
-  "keyId": "prod-2026-01",
+  "keyId": "prod-2026-12",
   "app": {
     "version": "2.2.0",
     "versionCode": 8,
@@ -124,7 +124,7 @@ filesDir/
 1. 在本地安全环境生成生产密钥对（**不要提交私钥**）：
 
 ```bash
-npm run update:keygen -- --key-id prod-2026-01 --out ./tmp-update-keys
+npm run update:keygen -- --key-id prod-2026-12 --out ./tmp-update-keys
 # 输出目录含 .private.pkcs8.b64（仅用于 CI Secret）与 .public.raw.b64
 ```
 

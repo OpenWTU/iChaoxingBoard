@@ -55,12 +55,12 @@
 - 仓库 `android/app/build.gradle.kts` 的默认验签公钥为 `prod-2026-12:9rl1Uqd3hg9+c4JqoBxLY2jTJnZExyp78XvIjUgrmkg=`（仅公钥）；对应生产私钥保存在本机配置目录与 GitHub Actions Secret，仓库与 APK 中**不包含任何生产私钥**。
 - 生产环境部署前，在本地安全环境运行：
   ```bash
-  npm run update:keygen -- --key-id prod-2026-01
+  npm run update:keygen -- --key-id prod-2026-12
   ```
 - 将生成的密钥配置到 GitHub Repository Secrets：
   - `UPDATE_SIGNING_PRIVATE_KEY`：Ed25519 PKCS#8 Base64 私钥（仅 CI 签名使用）
-  - `UPDATE_SIGNING_KEY_ID`：当前签名密钥 ID（如 `prod-2026-01`）
-  - `UPDATE_PUBLIC_KEYS`：供 Android 壳打包注入的公钥列表，支持逗号分隔多把公钥实现平滑轮换（如 `prod-2026-01:<base64>,prod-2027-01:<base64>`）
+  - `UPDATE_SIGNING_KEY_ID`：当前签名密钥 ID（如 `prod-2026-12`）
+  - `UPDATE_PUBLIC_KEYS`：供 Android 壳打包注入的公钥列表，支持逗号分隔多把公钥实现平滑轮换（如 `prod-2026-12:<base64>,prod-2027-01:<base64>`）
   - `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`：Android Release 签名证书
 
 ### 3.2 启用 GitHub Pages 静态清单通道
@@ -108,6 +108,16 @@
   - `npm run check`：服务端+前端类型检查通过，**108/108** 单元测试通过，Vite Web 构建通过；
   - 脚本 `node --check` 全部通过；运行时包 dry-run（`--skip-build --sign`）生成 `kexu-runtime-<ver>.zip`、manifest、`.sig`，Node 验签通过且 ZIP 校验正常；
   - Android Gradle：`:app:testDebugUnitTest` **6/6**，`:app:assembleRelease` 成功；
-  - APK：`versionName 2.2.0 / versionCode 8`，`apksigner` v2 校验通过，大小 `41,118,517` 字节，SHA-256 `5268c455f7d86af699778464570fb97a2d549a5cc3bca32e51f1ef34a9c9a8fd`；
+  - APK：`versionName 2.2.0 / versionCode 8`，`apksigner` v2 校验通过，大小 `41,118,517` 字节，SHA-256 `c1845b0a1721414fd78540533549b9c25c66f9e01795659d1830904e8ae22dbe`；
   - 打包后的 Android `main.js` 冒烟启动通过：`/api/health` 返回 `runtimeVersion=1.0.0 / runtimeBuild=seed / apiLevel=1`，`/api/runtime/status` 字段正常，`/api/settings` 正常，首页可加载；当前无 ADB 真机连接，未做真机安装与真实 GitHub Release/Pages 发布验证。
 - 运维文档补充见 `docs/UPDATE_SYSTEM.md`，Android README 与主 README 已同步 2.2.0 版本和更新入口。
+
+
+## 实际发布与 GitHub Pages 部署记录（2026-12-21）
+
+- 已在仓库 Actions Secrets 配置：`UPDATE_SIGNING_PRIVATE_KEY`、`UPDATE_SIGNING_KEY_ID`、`UPDATE_PUBLIC_KEYS`、`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`（私钥材料未写入仓库）。
+- 已创建并启用 `gh-pages` 分支作为 GitHub Pages 发布源（Deploy from a branch，`/(root)`）；静态更新清单可通过 `https://openwtu.github.io/iChaoxingBoard/updates/runtime-manifest.json` 与 `app-manifest.json`（及 `.sig`）访问。
+- **运行时 v1.0.1**：`runtime-v1.0.1` 标签触发的 `Release Runtime Bundle` 成功；Release 附件 `kexu-runtime-1.0.1.zip`、`runtime-manifest.json`、`runtime-manifest.json.sig` 已发布；已用生产公钥 `prod-2026-12` 本地验签通过，下载附件 SHA-256 与清单一致 (`6668eef93370eb9aaf8b98f8154c92616485eac1d91b7962b0f1562caaa627e9`，2,231,015 字节)。
+- **Android 壳 v2.2.0**：首次发布因 CI runner 未先准备 nodejs-mobile `libnode.so` 在 CMake 阶段失败；已在 `release-shell.yml` 增加 `npm run android:runtime` 步骤（提交 `2d3d405`）并重跑成功。Release 附件 `kexu-shell-2.2.0.apk`、`app-manifest.json`、`app-manifest.json.sig` 已发布；静态清单验签通过，APK SHA-256 与清单一致 (`c1845b0a1721414fd78540533549b9c25c66f9e01795659d1830904e8ae22dbe`，41,118,517 字节)。
+- 官方 CI APK 与本地重建 APK 使用同一 Android 签名证书（证书 SHA-256 `3b31bcfa209ac4c75298a3f2e8c9b6948b710a9f3f1f801179379eb2388f24b4`），版本均为 `2.2.0 / versionCode 8`，APK 内已内置生产验签公钥 `prod-2026-12`。
+- 生产 Ed25519 私钥仅保存在本机 `~/.config/kexu-update-keys/prod-2026-12.private.pkcs8.b64` 与 GitHub Actions Secret；仓库中只有公钥。`/tmp/kexu-secrets` 临时目录仅在配置 Secret 期间使用，完成后清理。
