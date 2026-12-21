@@ -25,7 +25,7 @@ export interface AiQuestion {
   subQuestionIndex?: number;
   sharedStem?: string;
   /** 答案来源与验证状态；只作追踪，不替代页面回读/平台回执。 */
-  source?: 'page' | 'memory' | 'bank' | 'ai';
+  source?: 'page' | 'memory' | 'bank' | 'tiku' | 'ai';
   confidence?: number;
   explanation?: string;
   validation?: 'readback' | 'submitted' | 'unverified';
@@ -54,4 +54,8 @@ export interface AiConfig {
   reviewVerifyModel?: string;
   /** 草稿检查：冲突裁决模型；留空使用复核模型。 */
   reviewArbitrateModel?: string;
+  /** 备用 AI 接口（主接口遇到 429/5xx/超时时自动故障转移）。 */
+  fallbackEndpoint?: string;
+  fallbackApiKey?: string;
+  fallbackModel?: string;
 }

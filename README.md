@@ -73,7 +73,9 @@ Android 端**不含第二套业务实现**。Kotlin 只负责前台服务、JNI 
 - **章节测验**：解析题目（兼容 `.TiMu.singleQuesId`、新版 `.aiArea > .TiMu.newTiMu`、`.questionLi`、`.mark_read` 复合题）→ AI 多次采样一致性投票（单选/多选/填空默认 3 次、判断默认 5 次，可用 `STUDY_AI_VOTE_N` / `STUDY_AI_VOTE_JUDGE` 覆盖）→ 默认保存草稿；开启自动提交后才正式提交并回查章节是否完成。答案记忆表 `answer_memory` 查询已接入，只接受平台/人工明确确认的答案；确认写入的界面/API 尚未接入，AI 低置信/冲突返回人工。
 - **字体混淆**：解码超星 `cxSecretStyle` 临时字体（纯 Node 的 TrueType `glyf` 解析 + 哈希映射表），避免题干被替换成错字。
 - **电子书/讨论**：`insertbook` 走 `/mooc-ans/job/book`；`discussion/BBS` 默认转人工，不自动发帖；`attachment.job=false` 标记为非任务点并跳过上报。
-- **可选本地模块**（当前为服务层模块，尚未接入界面/API）：`checkin.ts`（签到仅预览并强制人工确认）、`questionBank.ts`（本地题库导入/导出/相似度匹配/选项字母重映射）、`examPaper.ts`（整卷预览/阅卷页题目提取）。
+- **可选本地模块**：`checkin.ts`（签到仅预览并强制人工确认，不直接触发动作）、`questionBank.ts`（本地题库导入/导出/相似度匹配/选项正文重映射，已接入答题级联）、`examPaper.ts`（整卷预览/阅卷页题目提取，服务层模块）。
+- **四级答题级联（2.1.0）**：已确认答案记忆 → 本地题库 → 外部题库（设置 → AI 答题可配 TikuAdapter / 言溪 / 自定义 JSON HTTP）→ AI 多轮投票；选项随机打乱时按正文重映射回当前页面字母。主 AI 遇到 429 / 5xx / 超时可自动切换备用接口（`fallbackEndpoint` / `fallbackModel` / `fallbackApiKey`）。
+- **2026 协议适配（2.1.0）**：Host 隔离 CookieJar（`JSESSIONID`/`route` 等按子域隔离并持久化），文档/阅读/外链优先 `/mooc-ans/job/*` 并在 404/405 回退旧接口，章节卡片最多 8 标签页探测、无 `mArg` 提前结束，字体反混淆支持复合字形与 CJK 部首规范化，视频弹题自动识别 GBK/GB18030，课堂活动按 `activeSort` 1–9 分类（仍强制人工确认）。
 - **空章节**：无任务点或空页面时调用 `studentstudyAjax` 并用课程进度接口多次回查确认；多次回查仍不完成才转人工。
 - **图片题**：保留题干与选项中的 `<img>`（含 `data-src`/`data-original`）与内联 `background-image`；用当前会话下载为 base64，按题附带 `image_url` 发给多模态模型。
 - **独立逐题作业**（手机端 `work/phone/doHomeWork`）：AI 逐题作答 → 每题保存 → 用返回的作答记录进入下一题 → 默认最后一题也只保存草稿。支持单选、多选、判断，以及填空、简答/编程等文本题型（不强制要求选项）。
@@ -87,7 +89,7 @@ Android 端**不含第二套业务实现**。Kotlin 只负责前台服务、JNI 
 
 - 默认提前 72h / 24h / 3h / 1h；可在设置里勾选组合；逾期只提醒一次。
 - 每日 08:00–08:20 发送一次今日摘要（有未完成任务时）。
-- 通道：面板内通知、浏览器系统通知、Linux 桌面 `notify-send`、企业微信群机器人、Server酱、Qmsg、SMTP 邮箱、通用 Webhook。
+- 通道：面板内通知、浏览器系统通知、Linux 桌面 `notify-send`、企业微信群机器人、Server酱、Qmsg、SMTP 邮箱、Bark（iOS）、Telegram Bot、通用 Webhook。
 - 去重记录在 `reminder_deliveries`，同一任务同一提醒点不会重复发送。
 
 ## 快速开始

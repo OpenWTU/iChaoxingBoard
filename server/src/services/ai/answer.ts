@@ -3,6 +3,8 @@ import type { AiQuestion, AiQuestionType } from './types.ts';
 import type { AiTraceContext } from './trace.ts';
 import { askAi } from './ask.ts';
 import { lookupConfirmedAnswer, rememberConfirmedAnswer } from '../answerMemory.ts';
+import { matchQuestionBank } from '../questionBank.ts';
+import { queryExternalTiku } from '../tikuAdapter.ts';
 
 /** 统一规范化单选、多选、判断和文本题答案；所有调用方共享同一套匹配规则。 */
 export function normalizeAnswer(raw: string, type: AiQuestionType, allowedValues: string[]): string {
@@ -25,7 +27,7 @@ export interface AnswerVoteResult {
   confidence: number;
   votes: Record<string, number>;
   sampleCount: number;
-  source: 'ai' | 'memory';
+  source: 'ai' | 'memory' | 'bank' | 'tiku';
 }
 
 export function voteAnswers(samples: string[], minSamples = 1): { answer: string; confidence: number; votes: Record<string, number> } {
@@ -50,6 +52,13 @@ function voteCountFor(type: AiQuestionType): number {
   return Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(9, Math.floor(n))) : fallback;
 }
 
+/**
+ * 四级答题级联管道（重构整合本地题库与外部 TikuAdapter）：
+ * 1. answerMemory（平台回看/人工已确认答案）
+ * 2. questionBank（本地导入题库，自动按选项正文重映射防乱序）
+ * 3. external TikuAdapter（外部免费/付费题库接口，启用时查询）
+ * 4. AI 多轮采样投票（支持主备端点故障转移）
+ */
 export async function answerQuestionDetailed(
   question: AiQuestion,
   client?: ChaoxingClient,
@@ -57,11 +66,55 @@ export async function answerQuestionDetailed(
   allowedValues?: string[],
 ): Promise<AnswerVoteResult> {
   const values = allowedValues || (question.type === 'judgement' ? ['true', 'false'] : question.options.map((_, index) => String.fromCharCode(65 + index)));
+
+  // Tier 1: 已确认的答案记忆
   const memory = lookupConfirmedAnswer(question.title, question.type);
   if (memory) {
     const remembered = normalizeAnswer(memory.answer, question.type, values);
     if (remembered) return { answer: remembered, confidence: 1, votes: { [remembered]: 1 }, sampleCount: 1, source: 'memory' };
   }
+
+  // Tier 2: 本地题库匹配（含选项正文重映射，防止随机选项导致错选）
+  if (question.title && (!question.images || question.images.length === 0)) {
+    try {
+      const bankHit = matchQuestionBank(question.title, question.type, question.options);
+      if (bankHit?.answer) {
+        const normalized = normalizeAnswer(bankHit.answer, question.type, values);
+        if (normalized) {
+          return {
+            answer: normalized,
+            confidence: Math.min(1, bankHit.score),
+            votes: { [normalized]: 1 },
+            sampleCount: 1,
+            source: 'bank',
+          };
+        }
+      }
+    } catch {
+      // 本地题库查询异常不阻塞后续通道
+    }
+  }
+
+  // Tier 3: 外部题库适配器（TikuAdapter / 言溪 / 自定义 HTTP 题库）
+  try {
+    const tikuHit = await queryExternalTiku(question);
+    if (tikuHit?.answer) {
+      const normalized = normalizeAnswer(tikuHit.answer, question.type, values);
+      if (normalized) {
+        return {
+          answer: normalized,
+          confidence: tikuHit.confidence,
+          votes: { [normalized]: 1 },
+          sampleCount: 1,
+          source: 'tiku',
+        };
+      }
+    }
+  } catch {
+    // 外部题库不可用时自动降级到 AI
+  }
+
+  // Tier 4: AI 多轮独立采样投票
   const mode = question.type === 'multiple' ? 'multiple' : 'answer';
   const samples: string[] = [];
   const sampleCount = voteCountFor(question.type);
@@ -75,8 +128,6 @@ export async function answerQuestionDetailed(
     }
   }
   let voted = voteAnswers(samples, sampleCount <= 1 ? 1 : Math.ceil(sampleCount / 2));
-  // 采样分歧时追加独立采样（最多 11 次）直到形成多数；仍僵持则采用出现次数最多的答案。
-  // 之前 3 次采样一旦 1:1:1 就返回空，整份测验被转人工；真站第一章测验第 9 题实测踩到。
   const maxSamples = Math.min(11, Math.max(sampleCount, 9));
   for (let i = sampleCount; i < maxSamples && !voted.answer && sampleCount > 1; i++) {
     try {

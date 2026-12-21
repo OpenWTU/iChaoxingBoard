@@ -1,5 +1,6 @@
 import { all, get, run } from '../db.ts';
 import { cleanText, classifyQuestionType } from '../chaoxing/parsers.ts';
+import { normalizeRadicals } from '../chaoxing/fontDecoder.ts';
 
 /** 本地题库：JSON 导入导出、题干匹配、选项正文到字母的安全重映射。 */
 
@@ -19,8 +20,12 @@ export interface QuestionBankMatch {
   answer: string;
 }
 
+/** 全角转半角 + 部首转标准汉字 + 统一去标点（吸收 tikuAdapter beta.41 规范化策略）。 */
 export function normalizeBankText(value: unknown): string {
-  return cleanText(value).replace(/\s+/g, '').replace(/[（）()【】\[\]？?。.,，；;：:]/g, '').toLowerCase();
+  const halfWidth = normalizeRadicals(cleanText(value)).replace(/[\uFF01-\uFF5E]/g, (ch) =>
+    String.fromCharCode(ch.charCodeAt(0) - 0xFEE0),
+  );
+  return halfWidth.replace(/\s+/g, '').replace(/[（）()【】\[\]？?。.,，；;：:、!！""''"']/g, '').toLowerCase();
 }
 
 export function bankQuestionKey(stem: string, type = ''): string {
@@ -139,8 +144,21 @@ export function matchQuestionBank(stem: string, type: string, currentOptions: st
     const baseScore = scoreQuestion(stem, { type: rowType, stem: row.stem, options, answer: row.answer });
     if (baseScore < 0.55) continue;
     let answer = String(row.answer || '');
-    if (['single', 'multiple'].includes(rowType) && options.length && currentOptions.length) {
-      answer = remapChoiceAnswer(answer, options, currentOptions);
+    if (['single', 'multiple'].includes(rowType) && currentOptions.length) {
+      if (options.length && /^[A-Za-z\s,，、]+$/.test(answer)) {
+        answer = remapChoiceAnswer(answer, options, currentOptions);
+      } else if (!/^[A-Za-z]+$/.test(answer)) {
+        // 题库直接存选项正文（抗选项乱序）：按正文匹配到当前页面的字母
+        const parts = answer.split(/[#\n；;\|]+/).map((v) => normalizeBankText(v)).filter(Boolean);
+        const mapped: string[] = [];
+        currentOptions.forEach((opt, idx) => {
+          const normOpt = normalizeBankText(opt.replace(/^[A-Za-z]\s*[、.．:：)）]\s*/, ''));
+          if (normOpt && parts.some((pt) => pt === normOpt || (pt.length >= 2 && normOpt.includes(pt)))) {
+            mapped.push(String.fromCharCode(65 + idx));
+          }
+        });
+        answer = [...new Set(mapped)].sort().join('');
+      }
       if (!answer) continue;
     }
     const score = baseScore + (rowType === queryType ? 0.02 : 0);

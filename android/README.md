@@ -122,7 +122,7 @@ android/app/build/outputs/apk/release/app-release.apk
 - applicationId：`cn.openwtu.ichaoxingboard`
 - 最低系统：Android 10（API 29）
 - 目标系统：Android 14（API 34）
-- versionName `2.0.4` / versionCode `6`（2026-12-21 合并全量审计更新：52 个源码文件的安全/稳定性/兼容性修复，包括 Cookie 域校验与防泄漏、图片下载 SSRF 防护、重定向与二进制流上限、验证码提交域校验、JNI/JNI 引用/生命周期安全、明文 HTTP 仅限本机、播放器稳定性、前端表单/竞态/外链协议校验等；并保留 2.0.3 的 WebView 83 兼容、并发 4/4 与限流自适应降档）
+- versionName `2.1.0` / versionCode `7`（2026-12-21 合并开源生态升级 v2：Host 隔离 CookieJar 并持久化主机会话、2026 `/mooc-ans/job/*` 协议与多标签页章节探测、外部题库 TikuAdapter/言溪/自定义适配与四级答题级联、备用 AI 故障转移、字体反混淆/复合字形、GBK 视频弹题、activeSort 1–9 签到分类、Bark/Telegram 通知与新设置项；保留 2.0.4 的全量审计安全修复、WebView 83 兼容、并发 4/4 与限流自适应降档，并补强 IPv6 SSRF 拦截与 Host Cookie 导出）
 
 
 ## PR #2 视频桥安全与并发补充

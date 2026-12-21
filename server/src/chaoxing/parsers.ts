@@ -88,7 +88,10 @@ export function parseCourseList(json: any): ParsedCourse[] {
   const seen = new Set<string>();
   for (const channel of json?.channelList || []) {
     const content = channel?.content;
-    for (const data of content?.course?.data || []) {
+    const courseEntries = Array.isArray(content?.course?.data) && content.course.data.length > 0
+      ? content.course.data
+      : (Array.isArray(content?.clazz) ? content.clazz : []);
+    for (const data of courseEntries) {
       const courseId = String(data?.id || '').trim();
       const classId = String(content?.id || data?.classid || '').trim();
       if (!courseId || !classId) continue;
@@ -163,6 +166,7 @@ export interface ChapterCardsResult {
   defaults: Record<string, any>;
   notOpen: boolean;
   emptyPage: boolean;
+  hasMArg?: boolean;
 }
 
 function parseMArg(html: string): any | null {
@@ -210,7 +214,7 @@ function isTruthy(value: unknown): boolean {
 export function parseChapterCards(html: string): ChapterCardsResult {
   if (html.includes('章节未开放')) return { jobs: [], defaults: {}, notOpen: true, emptyPage: false };
   const mArg = parseMArg(html);
-  if (!mArg) return { jobs: [], defaults: {}, notOpen: false, emptyPage: html.includes('暂无任务点') };
+  if (!mArg) return { jobs: [], defaults: {}, notOpen: false, emptyPage: html.includes('暂无任务点'), hasMArg: false };
   const defaults = mArg.defaults || {};
   const jobs: ChapterJob[] = [];
   for (const card of mArg.attachments || []) {
@@ -232,6 +236,7 @@ export function parseChapterCards(html: string): ChapterCardsResult {
     else if (type === 'read' || type === 'readv2' || moduleName === 'insertread') type = 'read';
     else if (type === 'book' || type === 'insertbook' || type === 'insertbookid' || resourceType.includes('book') || moduleName === 'insertbook') type = 'book';
     else if (type === 'bbs' || type === 'topic' || type === 'discuss' || type === 'discussion' || resourceType.includes('bbs') || resourceType.includes('topic') || moduleName === 'insertbbs' || moduleName.includes('bbs') || moduleName.includes('topic')) type = 'discussion';
+    else if (type === 'hyperlink' || type === 'inserthyperlink' || moduleName === 'inserthyperlink' || moduleName === 'hyperlink') type = 'hyperlink';
     else if (card.job == null) type = 'read';
     const name = String(prop.name || prop.title || (type === 'live' ? '直播任务' : type === 'read' ? '阅读任务' : type === 'work' ? '章节测验' : '章节任务'));
     if (!card.jobid && !card.job && !card.id && type !== 'read') continue;
@@ -253,7 +258,7 @@ export function parseChapterCards(html: string): ChapterCardsResult {
       raw: card,
     });
   }
-  return { jobs, defaults, notOpen: false, emptyPage: false };
+  return { jobs, defaults, notOpen: false, emptyPage: false, hasMArg: true };
 }
 
 export interface ParsedMobileTask {

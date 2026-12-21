@@ -42,12 +42,19 @@ export default function SettingsPage() {
     enabled: false, endpoint: '', model: '', apiKey: '', autoSubmit: false,
     thinking: true, temperature: 0.1, requestTimeoutMs: 120000,
     reviewTranscribeModel: '', reviewVerifyModel: '', reviewArbitrateModel: '',
+    fallbackEndpoint: '', fallbackModel: '', fallbackApiKey: '',
+  });
+  // external tiku adapter form
+  const [tiku, setTiku] = useState({
+    enabled: false, provider: 'tikuadapter' as 'tikuadapter' | 'enncy' | 'custom',
+    endpoint: '', token: '', hasToken: false, timeoutMs: 8000, maxQueryChars: 1800,
   });
   // notify form
   const [notify, setNotify] = useState<any>({
     desktop: true, quietStart: '', quietEnd: '', wecomWebhook: '', serverChanKey: '', qmsgKey: '', qmsgType: 'send', webhook: '',
+    barkUrl: '', telegramBotToken: '', telegramChatId: '',
     email: { enabled: false, host: '', port: 465, secure: true, user: '', pass: '', to: '' },
-    hasWecomWebhook: false, hasServerChanKey: false, hasQmsgKey: false, hasWebhook: false,
+    hasWecomWebhook: false, hasServerChanKey: false, hasQmsgKey: false, hasWebhook: false, hasBarkUrl: false, hasTelegramBot: false,
   });
 
   const load = useCallback(async () => {
@@ -65,11 +72,27 @@ export default function SettingsPage() {
         reviewTranscribeModel: s.ai.reviewTranscribeModel || '',
         reviewVerifyModel: s.ai.reviewVerifyModel || '',
         reviewArbitrateModel: s.ai.reviewArbitrateModel || '',
+        fallbackEndpoint: s.ai.fallbackEndpoint || '',
+        fallbackModel: s.ai.fallbackModel || '',
+        fallbackApiKey: '',
       });
+      if (s.tiku) {
+        setTiku({
+          enabled: Boolean(s.tiku.enabled),
+          provider: s.tiku.provider || 'tikuadapter',
+          endpoint: s.tiku.endpoint || '',
+          token: '',
+          hasToken: Boolean(s.tiku.hasToken),
+          timeoutMs: s.tiku.timeoutMs || 8000,
+          maxQueryChars: s.tiku.maxQueryChars || 1800,
+        });
+      }
       setNotify((prev: any) => ({
         ...prev, desktop: s.notifications.desktop, quietStart: s.notifications.quietStart, quietEnd: s.notifications.quietEnd,
         qmsgType: s.notifications.qmsgType, hasWecomWebhook: s.notifications.hasWecomWebhook,
         hasServerChanKey: s.notifications.hasServerChanKey, hasQmsgKey: s.notifications.hasQmsgKey, hasWebhook: s.notifications.hasWebhook,
+        hasBarkUrl: Boolean(s.notifications.hasBarkUrl), hasTelegramBot: Boolean(s.notifications.hasTelegramBot),
+        telegramChatId: s.notifications.telegramChatId || '',
         email: { ...s.notifications.email, pass: '' },
       }));
     } catch (e) { setMessage((e as Error).message); }
@@ -115,10 +138,30 @@ export default function SettingsPage() {
         reviewTranscribeModel: ai.reviewTranscribeModel,
         reviewVerifyModel: ai.reviewVerifyModel,
         reviewArbitrateModel: ai.reviewArbitrateModel,
+        fallbackEndpoint: ai.fallbackEndpoint,
+        fallbackModel: ai.fallbackModel,
         ...(ai.apiKey ? { apiKey: ai.apiKey } : {}),
+        ...(ai.fallbackApiKey ? { fallbackApiKey: ai.fallbackApiKey } : {}),
       });
-      setAi((v) => ({ ...v, apiKey: '' }));
+      setAi((v) => ({ ...v, apiKey: '', fallbackApiKey: '' }));
       toast('AI 答题设置已保存', 'success'); bump(); await load();
+    } catch (e) { toast((e as Error).message, 'error'); } finally { setSaving(''); }
+  };
+
+
+  const saveTiku = async () => {
+    setSaving('tiku');
+    try {
+      await patch('/settings/tiku', {
+        enabled: tiku.enabled,
+        provider: tiku.provider,
+        endpoint: tiku.endpoint,
+        timeoutMs: tiku.timeoutMs,
+        maxQueryChars: tiku.maxQueryChars,
+        ...(tiku.token ? { token: tiku.token } : {}),
+      });
+      setTiku((v) => ({ ...v, token: '' }));
+      toast('外部题库设置已保存', 'success'); bump(); await load();
     } catch (e) { toast((e as Error).message, 'error'); } finally { setSaving(''); }
   };
 
@@ -131,11 +174,12 @@ export default function SettingsPage() {
         desktop: notify.desktop, quietStart: notify.quietStart, quietEnd: notify.quietEnd,
         qmsgType: notify.qmsgType, email: { ...notify.email, port: validPort },
       };
-      for (const k of ['wecomWebhook', 'serverChanKey', 'qmsgKey', 'webhook']) if (notify[k]) body[k] = notify[k];
+      for (const k of ['wecomWebhook', 'serverChanKey', 'qmsgKey', 'webhook', 'barkUrl', 'telegramBotToken']) if (notify[k]) body[k] = notify[k];
+      body.telegramChatId = notify.telegramChatId || '';
       await patch('/settings/notifications', body);
       await patch('/settings/general', { reminderOffsets: general.reminderOffsets });
       toast('通知设置已保存', 'success');
-      setNotify((v: any) => ({ ...v, wecomWebhook: '', serverChanKey: '', qmsgKey: '', webhook: '', email: { ...v.email, pass: '' } }));
+      setNotify((v: any) => ({ ...v, wecomWebhook: '', serverChanKey: '', qmsgKey: '', webhook: '', barkUrl: '', telegramBotToken: '', email: { ...v.email, pass: '' } }));
       bump(); await load();
     } catch (e) { toast((e as Error).message, 'error'); } finally { setSaving(''); }
   };
@@ -298,6 +342,30 @@ export default function SettingsPage() {
                 <div className="field"><label htmlFor="ai-timeout">单次请求超时（毫秒）</label><input id="ai-timeout" className="input" type="number" min={5000} max={600000} step={1000} value={ai.requestTimeoutMs} onChange={(e) => setAi({ ...ai, requestTimeoutMs: e.target.value === '' ? 0 : Number(e.target.value) })} /><span className="hint">范围 5000–600000，默认 120000；只影响单次 AI HTTP 请求，不是整个自动化任务超时。</span></div>
                 <div><button className="btn btn-primary btn-sm" onClick={() => void saveAi()} disabled={saving === 'ai'}><Save size={14} /> {saving === 'ai' ? '保存中…' : '保存 AI 设置'}</button></div>
               </div>
+              <div className="settings-section">
+                <h3>备用 AI 故障转移（可选）</h3>
+                <div className="field"><label htmlFor="ai-fb-endpoint">备用接口地址</label><input id="ai-fb-endpoint" className="input" value={ai.fallbackEndpoint} onChange={(e) => setAi({ ...ai, fallbackEndpoint: e.target.value })} placeholder="https://api.siliconflow.cn/v1" /><span className="hint">主接口遇到 429 限流、5xx 或超时时自动切换至备用节点。</span></div>
+                <div className="field"><label htmlFor="ai-fb-model">备用模型</label><input id="ai-fb-model" className="input" value={ai.fallbackModel} onChange={(e) => setAi({ ...ai, fallbackModel: e.target.value })} placeholder="留空沿用主模型名" /></div>
+                <div className="field"><label htmlFor="ai-fb-key">备用 API Key</label><input id="ai-fb-key" className="input" type="password" value={ai.fallbackApiKey} onChange={(e) => setAi({ ...ai, fallbackApiKey: e.target.value })} placeholder={settings.ai.hasFallbackApiKey ? '已保存，留空保持不变' : 'sk-...'} autoComplete="off" /></div>
+              </div>
+              <div className="settings-section">
+                <h3>外部题库适配器（TikuAdapter / 言溪 / 自定义）</h3>
+                <label className="check-line"><input type="checkbox" checked={tiku.enabled} onChange={(e) => setTiku({ ...tiku, enabled: e.target.checked })} /> 启用外部题库优先查询（顺序：答案记忆 → 本地题库 → 外部题库 → AI 投票）</label>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="tiku-provider">题库协议</label>
+                    <select id="tiku-provider" className="select" value={tiku.provider} onChange={(e) => setTiku({ ...tiku, provider: e.target.value as any })}>
+                      <option value="tikuadapter">TikuAdapter（标准 POST /adapter-service/search）</option>
+                      <option value="enncy">言溪兼容协议（GET）</option>
+                      <option value="custom">自定义 JSON HTTP 题库（POST）</option>
+                    </select>
+                  </div>
+                  <div className="field"><label htmlFor="tiku-timeout">查询超时（毫秒）</label><input id="tiku-timeout" className="input" type="number" min={2000} max={30000} step={500} value={tiku.timeoutMs} onChange={(e) => setTiku({ ...tiku, timeoutMs: Number(e.target.value) || 8000 })} /></div>
+                </div>
+                <div className="field"><label htmlFor="tiku-endpoint">题库地址</label><input id="tiku-endpoint" className="input" value={tiku.endpoint} onChange={(e) => setTiku({ ...tiku, endpoint: e.target.value })} placeholder="http://127.0.0.1:8060" /><span className="hint">自动按当前页面选项正文重映射字母，防止随机选项导致错选；超长题干和图片题会自动跳过避免 504。</span></div>
+                <div className="field"><label htmlFor="tiku-token">题库 Token（可选）</label><input id="tiku-token" className="input" type="password" value={tiku.token} onChange={(e) => setTiku({ ...tiku, token: e.target.value })} placeholder={tiku.hasToken ? '已保存，留空保持不变' : '留空表示无需鉴权'} autoComplete="off" /></div>
+                <div><button className="btn btn-soft btn-sm" onClick={() => void saveTiku()} disabled={saving === 'tiku'}><Save size={14} /> {saving === 'tiku' ? '保存中…' : '保存题库设置'}</button></div>
+              </div>
               <div className="info-banner" style={{ marginBottom: 0 }}><span>未配置 AI 时，阅读、文档、视频仍可自动处理；章节测验与独立逐题作业会标记为“需要人工”。图片题最多收集题干/选项中的 8 张图片，单张超过 4MB 或下载失败会停止并交由人工查看。默认保存草稿后队列状态为“待手动提交”，不会标记任务完成。</span></div>
             </div>
           )}
@@ -356,6 +424,11 @@ export default function SettingsPage() {
               <div className="settings-section">
                 <h3>其他</h3>
                 <label className="check-line"><input type="checkbox" checked={notify.desktop} onChange={(e) => setNotify({ ...notify, desktop: e.target.checked })} /> 允许本机桌面通知（Linux notify-send）</label>
+                <div className="field"><label htmlFor="bark-url">Bark（iOS）推送地址</label><input id="bark-url" className="input" value={notify.barkUrl} onChange={(e) => setNotify({ ...notify, barkUrl: e.target.value })} placeholder={notify.hasBarkUrl ? '已保存，留空保持不变' : 'https://api.day.app/你的Key'} /></div>
+                <div className="field-row">
+                  <div className="field"><label htmlFor="tg-token">Telegram Bot Token</label><input id="tg-token" className="input" type="password" value={notify.telegramBotToken} onChange={(e) => setNotify({ ...notify, telegramBotToken: e.target.value })} placeholder={notify.hasTelegramBot ? '已保存，留空保持不变' : '123456:ABC-...'} autoComplete="off" /></div>
+                  <div className="field"><label htmlFor="tg-chat">Telegram Chat ID</label><input id="tg-chat" className="input" value={notify.telegramChatId} onChange={(e) => setNotify({ ...notify, telegramChatId: e.target.value })} placeholder="例如 123456789" /></div>
+                </div>
                 <div className="field"><label htmlFor="webhook">通用 Webhook</label><input id="webhook" className="input" value={notify.webhook} onChange={(e) => setNotify({ ...notify, webhook: e.target.value })} placeholder={notify.hasWebhook ? '已保存，留空保持不变' : 'https://...'} /></div>
               </div>
               <button className="btn btn-primary btn-sm" onClick={() => void saveNotify()} disabled={saving === 'notify'}><Save size={14} /> {saving === 'notify' ? '保存中…' : '保存通知与提醒设置'}</button>

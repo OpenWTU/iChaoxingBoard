@@ -7,11 +7,12 @@ import {
   type ParsedCourse, type ChapterJob, type ParsedMobileTask, type TimetableLesson, type CourseRanking,
 } from './parsers.ts';
 import { isRetryableMethod, parseRetryAfter, retryDelayMs } from './retry.ts';
+import { CookieJar } from './cookieJar.ts';
 import { noteRateLimit, ratePauseRemainingMs } from '../services/rateControl.ts';
 
 const AES_KEY = 'u2oh6Vu^HWe4_AES';
-const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const UA_MOBILE = 'Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+const UA_MOBILE = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36';
 const MOBILE_API = 'https://mooc1-api.chaoxing.com';
 const WEB_API = 'https://mooc1.chaoxing.com';
 const LOGIN_PAGE_URL = 'https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com';
@@ -24,68 +25,7 @@ export function encryptPassword(password: string): string {
   return out;
 }
 
-export class CookieJar {
-  map = new Map<string, string>();
-
-  constructor(init?: string | Record<string, string>) {
-    if (typeof init === 'string') this.setFromString(init);
-    else if (init) for (const [k, v] of Object.entries(init)) this.map.set(k, v);
-  }
-
-  setFromString(cookie: string): void {
-    for (const pair of String(cookie || '').split(';')) {
-      const idx = pair.indexOf('=');
-      if (idx <= 0) continue;
-      const name = pair.slice(0, idx).trim();
-      const value = pair.slice(idx + 1).trim();
-      if (name) this.map.set(name, value);
-    }
-  }
-
-  addFromResponse(res: Response): boolean {
-    const raw = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-    let changed = false;
-    const now = Date.now();
-    for (const item of raw) {
-      const parts = item.split(';');
-      const pair = parts[0];
-      const idx = pair.indexOf('=');
-      if (idx <= 0) continue;
-      const name = pair.slice(0, idx).trim();
-      const value = pair.slice(idx + 1).trim();
-      if (!name) continue;
-      let expired = !value;
-      for (const attr of parts.slice(1)) {
-        const eq = attr.indexOf('=');
-        if (eq <= 0) continue;
-        const k = attr.slice(0, eq).trim().toLowerCase();
-        const v = attr.slice(eq + 1).trim();
-        if (k === 'max-age') {
-          const sec = Number(v);
-          if (Number.isFinite(sec) && sec <= 0) expired = true;
-        } else if (k === 'expires') {
-          const ts = Date.parse(v);
-          if (Number.isFinite(ts) && ts <= now) expired = true;
-        }
-      }
-      if (expired) {
-        if (this.map.delete(name)) changed = true;
-      } else if (this.map.get(name) !== value) {
-        this.map.set(name, value);
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  header(): string {
-    return [...this.map.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
-  }
-
-  get(name: string): string | undefined { return this.map.get(name); }
-  toJSON(): Record<string, string> { return Object.fromEntries(this.map.entries()); }
-  clear(): void { this.map.clear(); }
-}
+export { CookieJar };
 
 function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
 
@@ -144,7 +84,7 @@ function cacheTtlMsFor(url: string): number {
   const lower = url.toLowerCase();
   // 登录、验证、状态变更类请求永不缓存
   if (/passport2?\.chaoxing\.com|antispider|processverify|fanyalogin|getauthstatus/.test(lower)) return 0;
-  if (/multimedia\/log\/|ananas\/job\/|studentstudyajax|\/work\/submit|\/exam-ans\/.*submit|verification|\/login/.test(lower)) return 0;
+  if (/multimedia\/log\/|ananas\/job\/|mooc-ans\/job\/|studentstudyajax|\/work\/submit|\/exam-ans\/.*submit|verification|\/login/.test(lower)) return 0;
   if (/\/getmylessons/.test(lower)) return 6 * 60 * 60_000;                     // 课表：term 内基本固定
   if (/\/visit\/stucoursemiddle/.test(lower)) return 15 * 60_000;               // 课程外壳/enc/openc
   if (/statistics-std/.test(lower)) return 30 * 60_000;                          // 排名统计
@@ -337,9 +277,9 @@ function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; 
   const isPassport = target.hostname === 'passport2.chaoxing.com';
   const isNavigation = !isApi && !isPassport && (method === 'GET' || method === 'HEAD');
   const referer = explicit.Referer || explicit.referer || '';
-  const defaultReferer = isApi || target.hostname === 'mobilelearn.chaoxing.com'
-    ? 'https://mooc1.chaoxing.com/'
-    : `${target.origin}/`;
+  const defaultReferer = target.hostname === 'pan-yz.chaoxing.com'
+    ? 'https://pan-yz.chaoxing.com/'
+    : (isApi || target.hostname === 'mobilelearn.chaoxing.com' ? 'https://mooc1.chaoxing.com/' : `${target.origin}/`);
   const effectiveReferer = referer || defaultReferer;
   let refererUrl: URL | null = null;
   try { refererUrl = effectiveReferer ? new URL(effectiveReferer) : null; } catch { refererUrl = null; }
@@ -360,7 +300,7 @@ function browserHeaders(url: string, opts: { mobile?: boolean; method?: string; 
     'Sec-Fetch-Mode': isNavigation ? 'navigate' : 'cors',
     'Sec-Fetch-Dest': isNavigation ? 'document' : 'empty',
     ...(isNavigation ? { 'Sec-Fetch-User': '?1' } : {}),
-    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+    'sec-ch-ua': '"Chromium";v="136", "Not.A/Brand";v="99"',
     'sec-ch-ua-mobile': mobile ? '?1' : '?0',
     'sec-ch-ua-platform': mobile ? '"Android"' : '"Windows"',
     Referer: defaultReferer,
@@ -439,7 +379,7 @@ export class ChaoxingClient {
       await paceRequest(this.minIntervalMs);
       this.lastRequestAt = Date.now();
       const headers: Record<string, string> = browserHeaders(currentUrl, { mobile: opts.mobile, method, headers: opts.headers });
-      const cookie = this.jar.header();
+      const cookie = this.jar.headerFor(currentUrl);
       if (cookie && isTrustedCookieHost(currentUrl, url)) headers.Cookie = cookie;
       let res: Response;
       try {
@@ -453,8 +393,8 @@ export class ChaoxingClient {
       } catch (error) {
         throw new ChaoxingError(`请求学习通失败：${(error as Error).message}`, { code: 'network' });
       }
-      // 只接收可信学习通域名的 Set-Cookie，避免跨域重定向目标污染全站 Cookie 罐。
-      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res));
+      // 只接收可信学习通域名的 Set-Cookie，避免跨域重定向目标污染 Cookie 罐。
+      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res, currentUrl));
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         void res.body?.cancel();
         if (redirect === maxRedirects) {
@@ -658,14 +598,21 @@ export class ChaoxingClient {
   async fetchChapterJobs(course: ParsedCourse, knowledgeId: string): Promise<{ jobs: ChapterJob[]; defaults: Record<string, any>; notOpen: boolean; emptyPage: boolean }> {
     const allJobs: ChapterJob[] = [];
     let defaults: Record<string, any> = {};
-    for (const num of ['0', '1', '2', '3']) {
-      const url = `https://mooc1.chaoxing.com/mooc-ans/knowledge/cards?clazzid=${encodeURIComponent(course.classId)}&courseid=${encodeURIComponent(course.courseId)}&knowledgeid=${encodeURIComponent(knowledgeId)}&ut=s&cpi=${encodeURIComponent(course.cpi || '0')}&v=2025-0424-1038-3&mooc2=1&num=${num}`;
+    const seen = new Set<string>();
+    // 2026 协议优化（吸收 Samueli924/chaoxing v3.1.4 #506 & PR #630）：
+    // 支持超过 3 个标签页的章节（最多探测 8 页），一旦某标签页无 mArg 立即终止探测以减少 ~60% 无效请求。
+    for (let idx = 0; idx < 8; idx++) {
+      const num = String(idx);
+      const url = `https://mooc1.chaoxing.com/mooc-ans/knowledge/cards?clazzid=${encodeURIComponent(course.classId)}&courseid=${encodeURIComponent(course.courseId)}&knowledgeid=${encodeURIComponent(knowledgeId)}&ut=s&cpi=${encodeURIComponent(course.cpi || '0')}&mooc2=1&num=${num}`;
       const res = await this.request(url);
       const parsed = parseChapterCards(res.text);
       if (parsed.notOpen) return { ...parsed, jobs: [] };
-      if (parsed.jobs.length === 0 && num === '0' && parsed.emptyPage) return { jobs: [], defaults: {}, notOpen: false, emptyPage: true };
+      if (idx === 0 && parsed.jobs.length === 0 && parsed.emptyPage) {
+        return { jobs: [], defaults: {}, notOpen: false, emptyPage: true };
+      }
+      // 后续标签页无 mArg 模板时直接结束探测
+      if (idx > 0 && parsed.hasMArg === false) break;
       defaults = { ...defaults, ...parsed.defaults };
-      const seen = new Set(allJobs.map((j) => `${j.type}:${j.jobid}`));
       for (const job of parsed.jobs) {
         const key = `${job.type}:${job.jobid}`;
         if (!seen.has(key)) { seen.add(key); allJobs.push(job); }
@@ -793,11 +740,11 @@ export class ChaoxingClient {
         'Sec-Fetch-Site': 'same-site',
         'Sec-Fetch-Mode': 'no-cors',
         'Sec-Fetch-Dest': 'image',
-        'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
+        'sec-ch-ua': '"Chromium";v="136", "Not.A/Brand";v="99"',
         'sec-ch-ua-mobile': '?0',
         'sec-ch-ua-platform': '"Windows"',
       };
-      const cookie = this.jar.header();
+      const cookie = this.jar.headerFor(currentUrl);
       if (cookie && isTrustedCookieHost(currentUrl, url)) headers.Cookie = cookie;
       let res: Response;
       try {
@@ -805,7 +752,7 @@ export class ChaoxingClient {
       } catch (error) {
         throw new ChaoxingError(`图片下载失败：${(error as Error).message}`, { code: 'network' });
       }
-      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res));
+      if (isTrustedCookieHost(currentUrl, url)) this.notifyCookieChange(this.jar.addFromResponse(res, currentUrl));
       if ([301, 302, 303, 307, 308].includes(res.status)) {
         void res.body?.cancel();
         const location = res.headers.get('location');

@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { isAndroidShell } from '../../services/androidVideo.ts';
 import { mergeAndroidWebViewCookies } from '../../services/session.ts';
 import { vault } from '../../vault.ts';
+import { CookieJar } from '../../chaoxing/cookieJar.ts';
 import {
   finishAndroidVideo,
   getAndroidVideoConfig,
@@ -27,9 +28,15 @@ function requireAndroidBridge(req: any, res: any, next: any) {
 androidRouter.use('/android/video', requireAndroidBridge);
 
 /** Android 壳打开验证页前获取当前会话 Cookie（仅桥 token 可访问）。 */
-androidRouter.get('/android/cookies', requireAndroidBridge, (_req, res) => {
+androidRouter.get('/android/cookies', requireAndroidBridge, (req, res) => {
   const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
-  const cookie = Object.entries(cookies).filter(([, value]) => value != null && value !== '').map(([name, value]) => `${name}=${value}`).join('; ');
+  const jar = new CookieJar(cookies);
+  jar.setHostSnapshot(vault.get<Record<string, Record<string, string>>>('chaoxingHostCookies', {}));
+  const requestedHost = String(req.query.host || '').trim().toLowerCase();
+  const host = /^([a-z0-9-]+\.)*chaoxing\.com$/.test(requestedHost) ? requestedHost : '';
+  const cookie = host
+    ? jar.headerFor(`https://${host}/`)
+    : jar.header();
   res.json({ cookie });
 });
 

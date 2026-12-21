@@ -383,7 +383,7 @@ class MainActivity : Activity() {
         if (parsed.scheme != "https" || !(parsedHost == "chaoxing.com" || parsedHost.endsWith(".chaoxing.com"))) return
         Thread({
             val cookie = try {
-                val body = LocalApi.get("/api/android/cookies", 3000)
+                val body = LocalApi.get("/api/android/cookies?host=" + Uri.encode(parsedHost), 3000)
                 JSONObject(body ?: "").optString("cookie", "")
             } catch (_: Throwable) { "" }
             runOnUiThread {

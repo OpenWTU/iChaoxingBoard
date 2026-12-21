@@ -11,6 +11,8 @@ function clearAuthExpired(): void { vault.delete('chaoxingAuthExpired'); }
 
 export function saveSession(client: ChaoxingClient): void {
   vault.set('chaoxingCookies', client.jar.toJSON());
+  // 主机隔离的 JSESSIONID/route 也必须持久化，否则重启后会丢失各子域正确会话或回退旧值。
+  vault.set('chaoxingHostCookies', client.jar.hostSnapshot());
   vault.set('chaoxingCookieUpdatedAt', nowIso());
 }
 
@@ -68,7 +70,9 @@ export function mergeAndroidWebViewCookies(cookieHeader: string): boolean {
 
 export async function getChaoxingClient(): Promise<ChaoxingClient> {
   const storedCookies = vault.get<Record<string, string>>('chaoxingCookies', {});
+  const storedHostCookies = vault.get<Record<string, Record<string, string>>>('chaoxingHostCookies', {});
   const client = attachPersistence(new ChaoxingClient({ cookies: storedCookies }));
+  client.jar.setHostSnapshot(storedHostCookies);
   if (client.isCookiePresent()) {
     let valid = false;
     try {

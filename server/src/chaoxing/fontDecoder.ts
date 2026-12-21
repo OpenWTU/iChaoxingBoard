@@ -2,16 +2,23 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 /**
- * 超星章节测验会用一套临时 TTF 字体替换题干字形。
- * 这里按 TrueType 规范读取 glyf 坐标，复刻原实现（fontTools 版）的字形哈希，
- * 再通过哈希表换回原汉字，不依赖 Python 运行时。
+ * 超星章节测验/作业/考试会用一套临时 TTF 字体（font-cxsecret）替换题干字形。
+ * 这里按 TrueType 规范读取 glyf 坐标，复刻 fontTools 版字形哈希，再通过哈希表换回原汉字，
+ * 不依赖 Python 运行时。
  *
- * 哈希表来自 chaoxing-fanya 的公开资源 font_map_table.json；
- * 解码思路与 SocialSisterYi / Samueli924 的实现一致。
+ * 2026 升级（吸收 Samueli924/chaoxing v3.1.4 #500 & PR #630）：
+ * - 哈希碰撞时优先保留常用 CJK 统一表意文字（0x4E00–0x9FFF），避免部首/兼容区字符覆盖常用字；
+ * - 兼容多种 @font-face / cxSecretStyle Base64 嵌入形式；
+ * - 支持复合字形（numberOfContours < 0）组件递归哈希；
+ * - 扩展部首转标准汉字映射表（胸⻣ -> 胸骨、⻝堂 -> 食堂等）并导出 normalizeRadicals。
  */
 const TABLE_PATH = new URL('./data/font_map_table.json', import.meta.url);
 
 let hashToChar: Map<string, string> | null = null;
+
+function isCommonCjk(cp: number): boolean {
+  return cp >= 0x4E00 && cp <= 0x9FFF;
+}
 
 function loadHashTable(): Map<string, string> {
   if (hashToChar) return hashToChar;
@@ -22,8 +29,17 @@ function loadHashTable(): Map<string, string> {
     if (/^uni[0-9A-Fa-f]{4,6}$/.test(glyphName)) cp = parseInt(glyphName.slice(3), 16);
     else if (/^u[0-9A-Fa-f]{4,6}$/.test(glyphName)) cp = parseInt(glyphName.slice(1), 16);
     if (cp != null && Number.isFinite(cp) && cp > 0) {
-      // 同一字形哈希优先保留 CJK/常用字符；不覆盖已存在的映射，避免把汉字换成部首变体
-      if (!hashToChar.has(hash)) hashToChar.set(hash, String.fromCodePoint(cp));
+      const ch = String.fromCodePoint(cp);
+      const existing = hashToChar.get(hash);
+      if (!existing) {
+        hashToChar.set(hash, ch);
+      } else {
+        const existingCp = existing.codePointAt(0) || 0;
+        // 碰撞时优先保留常用 CJK 统一汉字，避免被部首区（2E80-2FDF）或兼容区覆盖
+        if (!isCommonCjk(existingCp) && isCommonCjk(cp)) {
+          hashToChar.set(hash, ch);
+        }
+      }
     }
   }
   return hashToChar;
@@ -145,21 +161,47 @@ function buildFont(fontBytes: Buffer): FontFile {
   return font;
 }
 
-function glyphHash(font: FontFile, glyphId: number): string {
-  const cached = font.glyphCache.get(glyphId);
-  if (cached !== undefined) return cached;
+function glyphCoordinateData(font: FontFile, glyphId: number, depth = 0): string {
+  if (depth > 4) return '';
   const b = font.buf;
-  if (glyphId < 0 || glyphId + 1 >= font.loca.length) { font.glyphCache.set(glyphId, ''); return ''; }
+  if (glyphId < 0 || glyphId + 1 >= font.loca.length) return '';
   const start = font.glyf.offset + font.loca[glyphId];
   const end = font.glyf.offset + font.loca[glyphId + 1];
-  if (end <= start || start + 10 > b.length) { font.glyphCache.set(glyphId, ''); return ''; }
+  if (end <= start || start + 10 > b.length) return '';
   const numberOfContours = b.readInt16BE(start);
-  if (numberOfContours <= 0) { font.glyphCache.set(glyphId, ''); return ''; }
+  if (numberOfContours === 0) return '';
+
+  // 复合字形（numberOfContours < 0）：遍历组件并拼接子字形坐标序列
+  if (numberOfContours < 0) {
+    let p = start + 10;
+    let combined = '';
+    while (p + 4 <= end && p + 4 <= b.length) {
+      const flags = b.readUInt16BE(p);
+      const compGid = b.readUInt16BE(p + 2);
+      p += 4;
+      // 跳过参数（ARG_1_AND_2_ARE_WORDS）
+      p += (flags & 0x0001) ? 4 : 2;
+      // 跳过变换矩阵（SCALE / XY_SCALE / TWO_BY_TWO）
+      if (flags & 0x0008) p += 2;
+      else if (flags & 0x0040) p += 4;
+      else if (flags & 0x0080) p += 8;
+      combined += glyphCoordinateData(font, compGid, depth + 1);
+      if (!(flags & 0x0020)) break; // MORE_COMPONENTS
+    }
+    return combined;
+  }
+
   const endPts: number[] = [];
   let p = start + 10;
-  for (let i = 0; i < numberOfContours; i++) { endPts.push(b.readUInt16BE(p)); p += 2; }
+  for (let i = 0; i < numberOfContours; i++) {
+    if (p + 2 > b.length) return '';
+    endPts.push(b.readUInt16BE(p));
+    p += 2;
+  }
   const numPoints = endPts[endPts.length - 1] + 1;
-  const instructionLength = b.readUInt16BE(p); p += 2 + instructionLength;
+  if (p + 2 > b.length) return '';
+  const instructionLength = b.readUInt16BE(p);
+  p += 2 + instructionLength;
   const flags: number[] = [];
   while (flags.length < numPoints && p < b.length && p < end) {
     const flag = b[p++];
@@ -169,7 +211,7 @@ function glyphHash(font: FontFile, glyphId: number): string {
       for (let r = 0; r < repeat && flags.length < numPoints; r++) flags.push(flag);
     }
   }
-  if (flags.length !== numPoints) { font.glyphCache.set(glyphId, ''); return ''; }
+  if (flags.length !== numPoints) return '';
   const xCoords: number[] = []; let x = 0;
   for (let i = 0; i < numPoints; i++) {
     const f = flags[i];
@@ -192,28 +234,75 @@ function glyphHash(font: FontFile, glyphId: number): string {
     }
     startPt = endPt + 1;
   }
+  return data;
+}
+
+function glyphHash(font: FontFile, glyphId: number): string {
+  const cached = font.glyphCache.get(glyphId);
+  if (cached !== undefined) return cached;
+  const data = glyphCoordinateData(font, glyphId);
+  if (!data) {
+    font.glyphCache.set(glyphId, '');
+    return '';
+  }
   const hash = crypto.createHash('md5').update(data).digest('hex');
   font.glyphCache.set(glyphId, hash);
   return hash;
 }
 
 const RADICAL_MAP: Record<string, string> = {
-  '⺠': '民', '⻬': '齐', '⻩': '黄', '⻢': '马', '⻜': '飞', '⻅': '见', '⺟': '母', '⻓': '长',
+  '⺠': '民', '⻬': '齐', '⻫': '齐', '⻩': '黄', '⻢': '马', '⻜': '飞', '⻅': '见', '⺟': '母', '⻓': '长',
+  '⻣': '骨', '⻝': '食', '⻠': '食', '⻛': '风', '⻔': '门', '⻋': '车', '⻐': '金', '⻊': '足', '⻂': '衣',
+  '⻉': '贝', '⻗': '雨', '⻙': '韦', '⻤': '鬼', '⻥': '鱼', '⻦': '鸟', '⻧': '卤', '⻨': '麦', '⻭': '齿',
+  '⻮': '齿', '⻯': '龙', '⻰': '龙', '⻱': '龟', '⻳': '龟', '⺮': '竹', '⺼': '月', '⻪': '黄',
   '⼀': '一', '⼈': '人', '⼒': '力', '⼝': '口', '⼤': '大', '⼥': '女', '⼦': '子', '⼨': '寸', '⼩': '小',
   '⼭': '山', '⼯': '工', '⼴': '广', '⼼': '心', '⼿': '手', '⽂': '文', '⽇': '日', '⽉': '月', '⽊': '木',
   '⽔': '水', '⽕': '火', '⽥': '田', '⽬': '目', '⽯': '石', '⽰': '示', '⽴': '立', '⽵': '竹', '⽶': '米',
-  '⾃': '自', '⾄': '至', '⾐': '衣', '⾦': '金', '⾨': '门', '⾬': '雨', '⾳': '音', '⾵': '风',
+  '⾃': '自', '⾄': '至', '⾐': '衣', '⾦': '金', '⾨': '门', '⾬': '雨', '⾳': '音', '⾵': '风', '⾷': '食',
+  '⻌': '辶', '⻍': '辶', '⻎': '辶', '⻏': '阝', '⻖': '阝',
 };
+
+/** 将 Unicode CJK 部首字符规范化为标准汉字（如 胸⻣ -> 胸骨、⻝堂 -> 食堂）。 */
+export function normalizeRadicals(text: string): string {
+  if (!text) return text;
+  let out = '';
+  for (const ch of text) out += RADICAL_MAP[ch] || ch;
+  return out;
+}
+
+/** 从学习通页面 HTML 提取加密字体 Base64（兼容 cxSecretStyle 及各种 @font-face font-cxsecret 变体）。 */
+export function extractSecretFontBase64(html: string): string {
+  if (!html) return '';
+  const byId = html.match(/<style[^>]*id=["']cxSecretStyle["'][^>]*>([\s\S]*?)<\/style>/i)?.[1] || '';
+  const b64FromId = byId.match(/base64\s*,\s*([A-Za-z0-9+/=\s]+)/i)?.[1]?.replace(/\s+/g, '');
+  if (b64FromId) return b64FromId;
+  // 兼容无 id="cxSecretStyle" 但包含 font-cxsecret @font-face 的新版页面
+  const fontFaceRe = /@font-face\s*\{[^}]*font-cxsecret[^}]*\}/gi;
+  for (const block of html.match(fontFaceRe) || []) {
+    const m = block.match(/base64\s*,\s*([A-Za-z0-9+/=\s]+)/i)?.[1]?.replace(/\s+/g, '');
+    if (m) return m;
+  }
+  return '';
+}
+
+export function hasSecretFontInHtml(html: string): boolean {
+  return /id=["']cxSecretStyle["']|font-cxsecret/i.test(html || '');
+}
 
 export interface DecodedText { text: string; changed: boolean; fontFound: boolean; }
 
 export function decodeFontText(html: string, text: string): DecodedText {
-  const style = html.match(/<style[^>]*id=["']cxSecretStyle["'][^>]*>([\s\S]*?)<\/style>/i)?.[1] || '';
-  const b64 = style.match(/base64,([\w+/=]+)/)?.[1];
-  if (!b64) return { text, changed: false, fontFound: false };
+  const b64 = extractSecretFontBase64(html);
+  if (!b64) {
+    const norm = normalizeRadicals(text);
+    return { text: norm, changed: norm !== text, fontFound: false };
+  }
   let font: FontFile;
   try { font = buildFont(Buffer.from(b64, 'base64')); }
-  catch { return { text, changed: false, fontFound: false }; }
+  catch {
+    const norm = normalizeRadicals(text);
+    return { text: norm, changed: norm !== text, fontFound: false };
+  }
   const table = loadHashTable();
   let out = '';
   let changed = false;
@@ -227,7 +316,9 @@ export function decodeFontText(html: string, text: string): DecodedText {
       const decoded = hash ? table.get(hash) : undefined;
       if (decoded && decoded !== ch) { replacement = decoded; changed = true; }
     }
-    out += RADICAL_MAP[replacement] || replacement;
+    const normalized = RADICAL_MAP[replacement] || replacement;
+    if (normalized !== ch) changed = true;
+    out += normalized;
   }
   return { text: out, changed, fontFound: true };
 }

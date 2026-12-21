@@ -5,6 +5,7 @@ import path from 'node:path';
 import { CdpClient, findBrowserExecutable } from './browserVideo.ts';
 import { BROWSER_FINGERPRINT_SCRIPT } from './browserFingerprint.ts';
 import { vault } from '../vault.ts';
+import { CookieJar } from '../chaoxing/cookieJar.ts';
 
 /**
  * 桌面端安全验证窗口：启动一个可见的真实 Chrome/Edge，通过 CDP 注入当前学习通 Cookie，
@@ -22,9 +23,17 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 function cookieList(): Array<{ name: string; value: string; domain: string; path: string; secure: boolean }> {
   const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
-  return Object.entries(cookies)
+  const jar = new CookieJar(cookies);
+  jar.setHostSnapshot(vault.get<Record<string, Record<string, string>>>('chaoxingHostCookies', {}));
+  const scoped = jar.hostCookieEntries();
+  const scopedNames = new Set(scoped.map((c) => c.name.toLowerCase()));
+  const shared = Object.entries(cookies)
+    .filter(([name]) => !scopedNames.has(name.toLowerCase()))
     .filter(([, value]) => value != null && value !== '')
     .map(([name, value]) => ({ name, value: String(value), domain: '.chaoxing.com', path: '/', secure: true }));
+  // 主机隔离的 JSESSIONID/route 按各自域名注入，避免被共享表里的回退值覆盖。
+  const hostScoped = scoped.map((c) => ({ name: c.name, value: c.value, domain: c.host, path: '/', secure: true }));
+  return [...shared, ...hostScoped];
 }
 
 const openingWindows = new Map<string, Promise<{ ok: boolean; message: string }>>();

@@ -38,9 +38,12 @@ const DEFAULT_TTL_MS = 10 * 60 * 1000;
 /** 验证码流程可能刷新学习通 Cookie，必须写回保险库，否则后续请求仍用旧会话。 */
 function createVerificationClient(): ChaoxingClient {
   const cookies = vault.get<Record<string, string>>('chaoxingCookies', {});
+  const hostCookies = vault.get<Record<string, Record<string, string>>>('chaoxingHostCookies', {});
   const client = new ChaoxingClient({ cookies, minIntervalMs: 0 });
+  client.jar.setHostSnapshot(hostCookies);
   client.onCookieChange = (updated) => {
     vault.set('chaoxingCookies', updated.jar.toJSON());
+    vault.set('chaoxingHostCookies', updated.jar.hostSnapshot());
     vault.set('chaoxingCookieUpdatedAt', nowIso());
   };
   return client;

@@ -86,35 +86,76 @@ export async function askAi(
       : userText;
     const basePayload = {
       model, temperature,
-      ...(useThinking ? { thinking: { type: 'enabled' } } : {}),
+      ...(useThinking ? { thinking: { type: 'enabled' }, max_tokens: 4096 } : {}),
       messages: [
         { role: 'system', content: buildSystemPrompt(mode) },
         { role: 'user', content: userContent },
       ],
     };
-    const callApi = (withJsonFormat: boolean) => fetch(`${endpoint}/chat/completions`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
-      body: JSON.stringify({ ...basePayload, ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}) }),
+    const requestProvider = async (
+      targetEndpoint: string,
+      targetKey: string,
+      targetModel: string,
+      withJsonFormat: boolean,
+    ) => fetch(`${targetEndpoint.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
+      body: JSON.stringify({
+        ...basePayload,
+        model: targetModel,
+        ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+      }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    // DeepSeek/OpenAI 兼容接口的强制 JSON 模式；不支持的第三方接口回退到普通 JSON 提示。
-    let usedJsonFormat = true;
-    let res = await callApi(true);
-    let errorDetail = '';
-    if (!res.ok) {
-      try { errorDetail = (await res.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
-      if (res.status === 400) {
-        const retry = await callApi(false);
-        if (retry.ok) {
-          res = retry;
-          usedJsonFormat = false;
-        } else {
-          let retryDetail = '';
-          try { retryDetail = (await retry.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
-          res = retry;
-          errorDetail = `${errorDetail}${retryDetail ? ` / 无 JSON 模式重试：${retryDetail}` : ''}`;
+
+    const invokeWithJsonFallback = async (targetEndpoint: string, targetKey: string, targetModel: string) => {
+      let usedJson = true;
+      let response = await requestProvider(targetEndpoint, targetKey, targetModel, true);
+      let detail = '';
+      if (!response.ok) {
+        try { detail = (await response.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
+        if (response.status === 400) {
+          const retry = await requestProvider(targetEndpoint, targetKey, targetModel, false);
+          if (retry.ok) {
+            response = retry;
+            usedJson = false;
+            detail = '';
+          } else {
+            let retryDetail = '';
+            try { retryDetail = (await retry.text()).replace(/\s+/g, ' ').slice(0, 180); } catch { /* ignore */ }
+            response = retry;
+            detail = `${detail}${retryDetail ? ` / 无 JSON 模式重试：${retryDetail}` : ''}`;
+          }
         }
       }
+      return { response, usedJson, detail };
+    };
+
+    const hasFallback = Boolean(cfg.fallbackEndpoint && cfg.fallbackApiKey);
+    let usedJsonFormat = true;
+    let res!: Response;
+    let errorDetail = '';
+    try {
+      const primary = await invokeWithJsonFallback(endpoint, cfg.apiKey, model);
+      res = primary.response;
+      usedJsonFormat = primary.usedJson;
+      errorDetail = primary.detail;
+      // 主接口遇到 429 / 5xx 时自动切换备用 AI 节点
+      if (!res.ok && (res.status === 429 || res.status >= 500) && hasFallback) {
+        const fbModel = String(cfg.fallbackModel || '').trim() || model;
+        const backup = await invokeWithJsonFallback(cfg.fallbackEndpoint!, cfg.fallbackApiKey!, fbModel);
+        if (backup.response.ok) {
+          res = backup.response;
+          usedJsonFormat = backup.usedJson;
+          errorDetail = '';
+        }
+      }
+    } catch (primaryErr) {
+      if (!hasFallback) throw primaryErr;
+      const fbModel = String(cfg.fallbackModel || '').trim() || model;
+      const backup = await invokeWithJsonFallback(cfg.fallbackEndpoint!, cfg.fallbackApiKey!, fbModel);
+      res = backup.response;
+      usedJsonFormat = backup.usedJson;
+      errorDetail = backup.detail;
     }
     if (!res.ok) {
       if (imageDataUrls.length) throw new ManualRequired(`图片题需要多模态 AI 模型，当前接口返回 HTTP ${res.status}${errorDetail ? `：${errorDetail}` : ''}。请把主模型或草稿转写模型换成支持图片输入的版本（由服务商提供的视觉模型）`);
@@ -128,7 +169,7 @@ export async function askAi(
     }
     const rawMessage = data?.choices?.[0]?.message || {};
     const rawContent = messageText(data);
-    const text = rawContent.replace(/```json|```/gi, '').trim();
+    const text = rawContent.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').replace(/```(?:json)?|```/gi, '').trim();
     const reasoning = typeof rawMessage.reasoning_content === 'string' ? rawMessage.reasoning_content : '';
     const finishReason = data?.choices?.[0]?.finish_reason ?? null;
     const usage = data?.usage || {};

@@ -12,6 +12,9 @@ export interface NotificationSettings {
   qmsgType: 'send' | 'send/private';
   email: { enabled: boolean; host: string; port: number; secure: boolean; user: string; pass: string; to: string };
   webhook: string;
+  barkUrl: string;
+  telegramBotToken: string;
+  telegramChatId: string;
   quietStart: string;
   quietEnd: string;
 }
@@ -20,7 +23,7 @@ export function defaultNotificationSettings(): NotificationSettings {
   return {
     desktop: true, serverChanKey: '', wecomWebhook: '', qmsgKey: '', qmsgType: 'send',
     email: { enabled: false, host: '', port: 465, secure: true, user: '', pass: '', to: '' },
-    webhook: '', quietStart: '', quietEnd: '',
+    webhook: '', barkUrl: '', telegramBotToken: '', telegramChatId: '', quietStart: '', quietEnd: '',
   };
 }
 
@@ -140,6 +143,34 @@ export async function sendOutbound(title: string, body: string, opts: { urgent?:
     } catch (e) { results.push({ channel: 'webhook', ok: false, error: (e as Error).message }); }
   }
 
+
+  if (settings.barkUrl) {
+    try {
+      const base = settings.barkUrl.replace(/\/+$/, '');
+      const res = await fetch(base, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: `课序 · ${title}`, body: body || title, group: 'iChaoxingBoard' }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      results.push({ channel: 'bark', ok: res.ok && (json.code === undefined || json.code === 200), error: json.message });
+    } catch (e) { results.push({ channel: 'bark', ok: false, error: (e as Error).message }); }
+  }
+
+  if (settings.telegramBotToken && settings.telegramChatId) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(settings.telegramBotToken)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: settings.telegramChatId, text: `【课序】${text}` }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      results.push({ channel: 'telegram', ok: res.ok && json.ok !== false, error: json.description });
+    } catch (e) { results.push({ channel: 'telegram', ok: false, error: (e as Error).message }); }
+  }
+
   return results;
 }
 
@@ -153,6 +184,8 @@ export function notificationChannels(): Array<{ id: string; name: string; config
     { id: 'wechat_serverchan', name: 'Server酱（微信）', configured: Boolean(s.serverChanKey), description: '通过 Server酱 推送到微信' },
     { id: 'qq_qmsg', name: 'Qmsg（QQ）', configured: Boolean(s.qmsgKey), description: 'QQ 消息推送' },
     { id: 'email', name: '邮箱 SMTP', configured: Boolean(s.email.enabled && s.email.host && s.email.to), description: '使用自己的邮箱发送提醒' },
+    { id: 'bark', name: 'Bark（iOS 推送）', configured: Boolean(s.barkUrl), description: '通过 Bark 服务端推送到 iOS 设备' },
+    { id: 'telegram', name: 'Telegram Bot', configured: Boolean(s.telegramBotToken && s.telegramChatId), description: '通过 Telegram 机器人推送通知' },
     { id: 'webhook', name: '通用 Webhook', configured: Boolean(s.webhook), description: '转发 JSON 到自定义地址' },
   ];
 }

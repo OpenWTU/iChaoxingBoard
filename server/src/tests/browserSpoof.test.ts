@@ -22,7 +22,7 @@ test('学习通请求使用桌面 Chrome 请求头（UA、Client Hints、Sec-Fet
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.match(String(captured['User-Agent']), /Windows NT 10\.0.*Chrome\/131/);
+  assert.match(String(captured['User-Agent']), /Windows NT 10\.0.*Chrome\/136/);
   assert.equal(captured['sec-ch-ua-platform'], '"Windows"');
   assert.equal(captured['sec-ch-ua-mobile'], '?0');
   assert.equal(captured['Sec-Fetch-Site'], 'same-site');

@@ -154,10 +154,15 @@ export interface SettingsData {
     enabled: boolean; endpoint: string; model: string; autoSubmit: boolean; hasApiKey: boolean;
     thinking: boolean; temperature: number; requestTimeoutMs: number;
     reviewTranscribeModel: string; reviewVerifyModel: string; reviewArbitrateModel: string;
+    fallbackEndpoint?: string; fallbackModel?: string; hasFallbackApiKey?: boolean;
+  };
+  tiku?: {
+    enabled: boolean; provider: 'tikuadapter' | 'enncy' | 'custom'; endpoint: string;
+    hasToken: boolean; timeoutMs: number; maxQueryChars: number;
   };
   notifications: {
     desktop: boolean; hasServerChanKey: boolean; hasWecomWebhook: boolean; hasQmsgKey: boolean;
-    qmsgType: string; hasWebhook: boolean;
+    qmsgType: string; hasWebhook: boolean; hasBarkUrl?: boolean; hasTelegramBot?: boolean; telegramChatId?: string;
     email: { enabled: boolean; host: string; port: number; secure: boolean; user: string; to: string; hasPass: boolean };
     quietStart: string; quietEnd: string;
   };

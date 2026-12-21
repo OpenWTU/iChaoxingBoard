@@ -4,6 +4,7 @@ import { getAccountStatus } from '../../services/session.ts';
 import { notificationChannels, getNotificationSettings, saveNotificationSettings } from '../../services/notifier.ts';
 import { vault } from '../../vault.ts';
 import { clampTemperature, resolveAiTimeoutMs } from '../../services/ai/defaults.ts';
+import { publicTikuConfig, saveTikuConfig } from '../../services/tikuAdapter.ts';
 
 export const settingsRouter = Router();
 const router = settingsRouter;
@@ -13,9 +14,11 @@ router.get('/settings', (_req, res) => {
   const ns = getNotificationSettings();
   res.json({
     ai: publicAiConfig(ai),
+    tiku: publicTikuConfig(),
     notifications: {
       desktop: ns.desktop, hasServerChanKey: Boolean(ns.serverChanKey), hasWecomWebhook: Boolean(ns.wecomWebhook),
       hasQmsgKey: Boolean(ns.qmsgKey), qmsgType: ns.qmsgType, hasWebhook: Boolean(ns.webhook),
+      hasBarkUrl: Boolean(ns.barkUrl), hasTelegramBot: Boolean(ns.telegramBotToken && ns.telegramChatId), telegramChatId: ns.telegramChatId,
       email: { enabled: ns.email.enabled, host: ns.email.host, port: ns.email.port, secure: ns.email.secure, user: ns.email.user, to: ns.email.to, hasPass: Boolean(ns.email.pass) },
       quietStart: ns.quietStart, quietEnd: ns.quietEnd,
     },
@@ -45,6 +48,9 @@ function publicAiConfig(ai: any) {
     reviewTranscribeModel: String(ai?.reviewTranscribeModel || ''),
     reviewVerifyModel: String(ai?.reviewVerifyModel || ''),
     reviewArbitrateModel: String(ai?.reviewArbitrateModel || ''),
+    fallbackEndpoint: String(ai?.fallbackEndpoint || ''),
+    fallbackModel: String(ai?.fallbackModel || ''),
+    hasFallbackApiKey: Boolean(ai?.fallbackApiKey),
   };
 }
 
@@ -59,11 +65,13 @@ router.patch('/settings/ai', (req, res) => {
   if ('thinking' in body) next.thinking = Boolean(body.thinking);
   if ('temperature' in body) next.temperature = clampTemperature(body.temperature, clampTemperature(current.temperature));
   if ('requestTimeoutMs' in body) next.requestTimeoutMs = resolveAiTimeoutMs(body.requestTimeoutMs, resolveAiTimeoutMs(current.requestTimeoutMs));
-  for (const key of ['reviewTranscribeModel', 'reviewVerifyModel', 'reviewArbitrateModel'] as const) {
+  for (const key of ['reviewTranscribeModel', 'reviewVerifyModel', 'reviewArbitrateModel', 'fallbackEndpoint', 'fallbackModel'] as const) {
     if (key in body) next[key] = String(body[key] || '').trim();
   }
   if ('apiKey' in body && String(body.apiKey || '').trim()) next.apiKey = String(body.apiKey).trim();
   if (body.clearApiKey) delete next.apiKey;
+  if ('fallbackApiKey' in body && String(body.fallbackApiKey || '').trim()) next.fallbackApiKey = String(body.fallbackApiKey).trim();
+  if (body.clearFallbackApiKey) delete next.fallbackApiKey;
   vault.set('ai', next);
   res.json({ ok: true, ai: publicAiConfig(next) });
 });
@@ -77,6 +85,9 @@ router.patch('/settings/notifications', (req, res) => {
   if ('wecomWebhook' in body && String(body.wecomWebhook || '').trim()) next.wecomWebhook = String(body.wecomWebhook).trim();
   if ('qmsgKey' in body && String(body.qmsgKey || '').trim()) next.qmsgKey = String(body.qmsgKey).trim();
   if ('webhook' in body && String(body.webhook || '').trim()) next.webhook = String(body.webhook).trim();
+  if ('barkUrl' in body && String(body.barkUrl || '').trim()) next.barkUrl = String(body.barkUrl).trim();
+  if ('telegramBotToken' in body && String(body.telegramBotToken || '').trim()) next.telegramBotToken = String(body.telegramBotToken).trim();
+  if ('telegramChatId' in body) next.telegramChatId = String(body.telegramChatId || '').trim();
   if (body.email && typeof body.email === 'object') {
     const emailPatch: any = { ...body.email };
     const pass = typeof emailPatch.pass === 'string' ? emailPatch.pass.trim() : '';
@@ -94,4 +105,9 @@ router.patch('/settings/general', (req, res) => {
   if ('syncIntervalMinutes' in body) setSetting('syncIntervalMinutes', Math.max(10, Math.min(240, Number(body.syncIntervalMinutes) || 30)));
   if (Array.isArray(body.reminderOffsets)) setSetting('reminderOffsets', body.reminderOffsets.map(Number).filter((n: number) => Number.isFinite(n) && n > 0));
   res.json({ ok: true });
+});
+
+router.patch('/settings/tiku', (req, res) => {
+  const saved = saveTikuConfig(req.body || {});
+  res.json({ ok: true, tiku: publicTikuConfig(saved) });
 });
