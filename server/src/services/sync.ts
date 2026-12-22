@@ -71,18 +71,20 @@ function isPendingHomework(status: string): boolean {
   return /未提交|未交|未完成|待完成|待做|未开始|进行中|未参加/.test(s) || s === '';
 }
 
-function isPendingExam(status: string): boolean {
+export function isPendingExam(status: string): boolean {
   const s = String(status || '');
-  if (/已完成|已结束|已过期|缺考|已交/.test(s)) return false;
-  return /未开始|待考试|待参加|考试中|进行中|待做|未参加/.test(s) || s === '';
+  // 手机 API 的考试列表当前用“未交”表示待完成；不能把它当成未知状态过滤，
+  // 否则 cleanOldMissing 会把刚开考的考试 active 置 0，从待办中消失。
+  if (/已完成|已结束|已过期|缺考|已交|已批改|已批阅|待批阅/.test(s)) return false;
+  return /未开始|待考试|待参加|考试中|进行中|待做|未参加|未交|未提交|未完成|待提交|待完成|待作答|未作答/.test(s) || s === '';
 }
 
 function isCompletedHomework(status: string): boolean {
   return /已完成|已批阅|已批改|已提交|已交/.test(String(status || ''));
 }
 
-function isCompletedExam(status: string): boolean {
-  return /已完成|已交卷|已批改|已结束|缺考/.test(String(status || ''));
+export function isCompletedExam(status: string): boolean {
+  return /已完成|已交卷|已交|已批改|已批阅|待批阅|已结束|缺考/.test(String(status || ''));
 }
 
 function cleanOldMissing(kindSql: string, ids: string[]): void {

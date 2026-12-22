@@ -21,6 +21,21 @@ test('课堂签到：位置/二维码/人脸/手势全部标记人工确认，�
   assert.doesNotThrow(() => assertManualCheckinConfirmation(true, 'location'));
 });
 
+test('考试状态分类：手机 API “未交”必须视为待完成，不得被同步清理隐藏', async () => {
+  const { isPendingExam, isCompletedExam } = await import('../services/sync.ts');
+  assert.equal(isPendingExam('未交'), true);
+  assert.equal(isPendingExam('未提交'), true);
+  assert.equal(isPendingExam('考试中'), true);
+  assert.equal(isPendingExam(''), true);
+  assert.equal(isPendingExam('已完成'), false);
+  assert.equal(isPendingExam('已交卷'), false);
+  assert.equal(isPendingExam('已批阅'), false);
+  assert.equal(isCompletedExam('已交卷'), true);
+  assert.equal(isCompletedExam('已交'), true);
+  assert.equal(isCompletedExam('待批阅'), true);
+  assert.equal(isCompletedExam('未交'), false);
+});
+
 test('本地题库：导入导出、选项正文重映射与相似度匹配', async () => {
   const { importQuestionBank, saveQuestionBank, matchQuestionBank, exportQuestionBank, remapChoiceAnswer } = await import('../services/questionBank.ts');
   const items = importQuestionBank({ questions: [
